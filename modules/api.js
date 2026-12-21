@@ -978,9 +978,10 @@ export function selectRelevantPromptSnippets(snippets = []) {
     if (usable.length === 0) return [];
 
     // Send 100% of all enabled snippets without truncation or silent filtering,
-    // ordered cleanly: user/custom -> core MOSS rules & vocab -> official examples -> anime/character tag tables
+    // ordered cleanly: user/custom -> core MOSS rules & vocab -> NSFW vocab -> official examples -> anime/character tag tables
     const custom = [];
     const core = [];
+    const nsfwVocab = [];
     const examples = [];
     const animeGroups = [];
     for (const item of usable) {
@@ -988,13 +989,15 @@ export function selectRelevantPromptSnippets(snippets = []) {
             custom.push(item);
         } else if (item.kind === 'rule' || item.kind === 'vocab') {
             core.push(item);
+        } else if (item.kind === 'nsfw') {
+            nsfwVocab.push(item);
         } else if (item.kind === 'anime_tags') {
             animeGroups.push(item);
         } else {
             examples.push(item);
         }
     }
-    return [...custom, ...core, ...examples, ...animeGroups];
+    return [...custom, ...core, ...nsfwVocab, ...examples, ...animeGroups];
 }
 
 /**

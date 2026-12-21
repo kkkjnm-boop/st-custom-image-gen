@@ -1,4 +1,5 @@
 import { ANIME_TAG_SNIPPETS } from './anime-tags.js';
+import { NSFW_TAG_SNIPPETS } from './nsfw-tags.js';
 
 export const MODULE_NAME = 'custom_image_gen';
 export const EXTENSION_FOLDER = 'third-party/st-custom-image-gen';
@@ -6,7 +7,7 @@ export const EXTENSION_FOLDER = 'third-party/st-custom-image-gen';
 export const LATENT_NOVELAI_BASE_URL = 'https://latent.moe/api/novelai';
 export const LATENT_NOVELAI_ENDPOINT = 'https://latent.moe/api/novelai/ai/generate-image';
 export const LATENT_MAX_PROMPT_CHARS = 2000;
-export const MOSS_LIBRARY_VERSION = 6;
+export const MOSS_LIBRARY_VERSION = 7;
 export const LATENT_RESOLUTIONS = Object.freeze({
     square: Object.freeze({ width: 1024, height: 1024, label: '1:1 (1024×1024)' }),
     portrait: Object.freeze({ width: 928, height: 1536, label: '竖图 (928×1536)' }),
@@ -370,6 +371,8 @@ export const DEFAULT_SNIPPETS = [
         kind: 'example',
         enabled: true,
     },
+    // ---- Built-in NSFW / Intimate Prompt Vocabulary & Context-Gate Rules ----
+    ...NSFW_TAG_SNIPPETS,
     // ---- Built-in Comprehensive Anime / Game Series & Character Tag Library ----
     ...ANIME_TAG_SNIPPETS,
 ];
