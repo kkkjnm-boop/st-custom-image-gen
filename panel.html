@@ -16,7 +16,7 @@
         <div class="cig-win-title">
             <span class="cig-logo-dot"><i class="fa-solid fa-paintbrush"></i></span>
             <span>生图助手</span>
-            <span class="cig-hint" style="font-weight:400;opacity:0.65;">v1.4.1</span>
+            <span class="cig-hint" style="font-weight:400;opacity:0.65;">v1.5.0</span>
             <span id="cig_win_status_pill" class="cig-status-pill hidden"></span>
         </div>
         <div class="cig-win-controls">
@@ -77,6 +77,18 @@
                     <span>提示词预设</span>
                     <select id="cig_st_preset" class="text_pole"></select>
                 </label>
+            </div>
+
+            <div class="cig-subbox cig-compact-box">
+                <div class="cig-row cig-row-between cig-row-wrap">
+                    <label class="checkbox_label" for="cig_st_artist_enable">
+                        <input id="cig_st_artist_enable" type="checkbox" />
+                        <span><b>启用画师串前置</b></span>
+                    </label>
+                    <select id="cig_st_artist_select" class="text_pole flex1" style="min-width:140px;"></select>
+                    <button id="cig_st_goto_artist" type="button" class="cig-link-btn">管理画师串 →</button>
+                </div>
+                <span id="cig_st_artist_preview" class="cig-hint cig-ellipsis">未启用画师串（启用后将自动加在生图提示词最前面）</span>
             </div>
 
             <div class="cig-subbox cig-compact-box">
@@ -327,26 +339,96 @@
             <hr class="cig-divider" />
 
             <div class="cig-row cig-row-between cig-row-wrap">
-                <b>已保存片段库 (<span id="cig_snippet_count">0</span>)</b>
+                <b>提示词库 (已启用 <span id="cig_snippet_enabled_count">0</span> / 共 <span id="cig_snippet_count">0</span>)</b>
                 <div class="cig-row cig-row-wrap">
-                    <button id="cig_snippet_restore_moss_btn" type="button" class="menu_button cig-btn-sm" title="补全或更新内置官方 OpenMOSS/MOSS-Image 提示词库">
-                        <i class="fa-solid fa-rotate-right"></i> 补全官方 MOSS 词库
+                    <button id="cig_snippet_restore_moss_btn" type="button" class="menu_button cig-btn-sm" title="补全或更新内置官方 MOSS 与动漫作品/角色 Tag 词库">
+                        <i class="fa-solid fa-rotate-right"></i> 补全官方与动漫词库
                     </button>
                     <button id="cig_snippet_export_btn" type="button" class="menu_button cig-btn-sm">
                         <i class="fa-solid fa-download"></i> 导出
                     </button>
                     <button id="cig_snippet_clear_btn" type="button" class="menu_button cig-btn-sm">
-                        <i class="fa-solid fa-broom"></i> 清空
+                        <i class="fa-solid fa-broom"></i> 清空导入
                     </button>
                 </div>
             </div>
-            <span class="cig-hint">已内置 OpenMOSS/MOSS-Image 官方规则、词库与示例；识图词 API 启用后会优先参考复用（库中无对应表达再自行撰写）。</span>
-            <input id="cig_snippet_search" type="text" class="text_pole" placeholder="搜索片段标题、标签或提示词内容..." />
+
+            <div class="cig-row cig-row-between cig-row-wrap">
+                <label class="checkbox_label" for="cig_lib_enable_all_llm">
+                    <input id="cig_lib_enable_all_llm" type="checkbox" checked />
+                    <span>自动喂给识图词 API（仅注入下方勾选启用的条目）</span>
+                </label>
+                <div class="cig-row cig-row-wrap">
+                    <button id="cig_snippet_enable_filtered" type="button" class="menu_button cig-btn-sm">全启当前</button>
+                    <button id="cig_snippet_disable_filtered" type="button" class="menu_button cig-btn-sm">全停当前</button>
+                </div>
+            </div>
+
+            <div class="cig-row cig-row-wrap">
+                <select id="cig_snippet_cat_filter" class="text_pole" style="max-width:170px;">
+                    <option value="">全部分类</option>
+                    <option value="官方MOSS·规则">官方MOSS·规则</option>
+                    <option value="官方MOSS·词库">官方MOSS·词库</option>
+                    <option value="官方MOSS·示例">官方MOSS·示例</option>
+                    <option value="动漫作品·角色Tag">动漫作品·角色Tag</option>
+                    <option value="__other__">其他 / 自定义</option>
+                </select>
+                <input id="cig_snippet_search" type="text" class="text_pole flex1" placeholder="搜索作品名、角色中文/英文名、标签或提示词..." />
+            </div>
             <div id="cig_snippet_list" class="cig-snippet-list"></div>
         </div>
 
         <!-- ==================== Tab 5: 预设管理 ==================== -->
         <div class="cig-tab-panel" data-panel="presets">
+            <!-- 画师串管理（启用后自动加入生图提示词最前面） -->
+            <div id="cig_artist_section" class="cig-subbox">
+                <div class="cig-row cig-row-between cig-row-wrap">
+                    <span class="cig-subbox-title"><i class="fa-solid fa-palette"></i> 画师串管理（自动加入生图提示词最前面）</span>
+                    <label class="checkbox_label" for="cig_artist_enabled">
+                        <input id="cig_artist_enabled" type="checkbox" />
+                        <span><b>启用画师串</b></span>
+                    </label>
+                </div>
+
+                <div class="cig-row">
+                    <select id="cig_artist_select" class="text_pole flex1"></select>
+                    <button id="cig_artist_add" type="button" class="menu_button menu_button_icon" title="新建画师串">
+                        <i class="fa-solid fa-plus"></i>
+                    </button>
+                    <button id="cig_artist_dup" type="button" class="menu_button menu_button_icon" title="复制画师串">
+                        <i class="fa-solid fa-copy"></i>
+                    </button>
+                    <button id="cig_artist_del" type="button" class="menu_button menu_button_icon" title="删除画师串">
+                        <i class="fa-solid fa-trash"></i>
+                    </button>
+                </div>
+
+                <div class="cig-grid-2">
+                    <label class="cig-field">
+                        <span>画师串名称</span>
+                        <input id="cig_artist_name" type="text" class="text_pole" placeholder="例如：厚涂日系 / 赛璐璐清透" />
+                    </label>
+                    <label class="cig-field">
+                        <span>备注（可选）</span>
+                        <input id="cig_artist_note" type="text" class="text_pole" placeholder="适用题材或画风说明" />
+                    </label>
+                </div>
+
+                <label class="cig-field">
+                    <span>画师串内容（启用后将自动前置拼接到发给生图 API 的提示词最前面）</span>
+                    <textarea id="cig_artist_content" class="text_pole textarea_compact cig-mono" rows="2" placeholder="输入自定义画师串 / 画风串，例如：artist_a, artist_b, detailed anime illustration, crisp lineart"></textarea>
+                </label>
+
+                <div class="cig-row cig-row-between cig-row-wrap">
+                    <span class="cig-hint">支持自定义新增、修改与切换；生图前会自动去重拼接并遵守 2000 字符上限。</span>
+                    <button id="cig_artist_save" type="button" class="menu_button cig-btn-sm cig-btn-primary">
+                        <i class="fa-solid fa-floppy-disk"></i> 保存画师串
+                    </button>
+                </div>
+            </div>
+
+            <hr class="cig-divider" />
+
             <div class="cig-row">
                 <select id="cig_preset_select" class="text_pole flex1"></select>
                 <button id="cig_preset_add" type="button" class="menu_button menu_button_icon" title="新建预设">

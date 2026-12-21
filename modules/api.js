@@ -23,22 +23,62 @@ function getCtx() {
 }
 
 /**
- * Combine preset prefix/suffix with user prompt.
+ * Prepend an enabled Artist String to the very front of an image prompt,
+ * avoiding duplication and preserving JSON Layout prompts untouched.
+ * @param {string} prompt
+ * @param {string} artistString
+ * @param {boolean} [enabled]
+ * @returns {string}
+ */
+export function applyArtistString(prompt, artistString = '', enabled = true) {
+    const cleanPrompt = String(prompt || '').trim();
+    if (!cleanPrompt) return '';
+    if (!enabled || looksLikeJson(cleanPrompt)) return cleanPrompt;
+    const cleanArtist = String(artistString || '').trim().replace(/[,\s]+$/, '');
+    if (!cleanArtist) return cleanPrompt;
+
+    const lowerPrompt = cleanPrompt.toLowerCase();
+    const lowerArtist = cleanArtist.toLowerCase();
+    if (lowerPrompt.startsWith(lowerArtist)) {
+        return cleanPrompt;
+    }
+
+    const strippedPrompt = cleanPrompt.replace(/^[,\s]+/, '');
+    const combined = `${cleanArtist}, ${strippedPrompt}`;
+    if (combined.length <= LATENT_MAX_PROMPT_CHARS) {
+        return combined;
+    }
+    const remaining = LATENT_MAX_PROMPT_CHARS - cleanArtist.length - 2;
+    if (remaining <= 40) {
+        return combined.slice(0, LATENT_MAX_PROMPT_CHARS).trimEnd();
+    }
+    return `${cleanArtist}, ${truncatePromptCleanly(strippedPrompt, remaining)}`;
+}
+
+/**
+ * Combine optional Artist String (at the very front) + preset prefix/suffix with user prompt.
  * Never wraps JSON Layout prompts with plain text prefixes/suffixes.
  * @param {string} userPrompt
  * @param {object|null} preset
- * @param {{ applyAffixes?: boolean }} options
+ * @param {{ applyAffixes?: boolean, artistString?: string, artistStringEnabled?: boolean }} options
  * @returns {string}
  */
 export function buildFinalPrompt(userPrompt, preset = null, options = {}) {
     const clean = String(userPrompt || '').trim();
     if (!clean) return '';
-    if (options.applyAffixes === false || !preset || preset.rawMode || looksLikeJson(clean)) {
+    if (looksLikeJson(clean)) {
         return clean;
     }
-    const prefix = String(preset.prefix || '');
-    const suffix = String(preset.suffix || '');
-    return `${prefix}${clean}${suffix}`.trim();
+    let out = clean;
+    if (options.applyAffixes !== false && preset && !preset.rawMode) {
+        const prefix = String(preset.prefix || '');
+        const suffix = String(preset.suffix || '');
+        out = `${prefix}${clean}${suffix}`.trim();
+    }
+    if (options.artistStringEnabled && options.artistString) {
+        out = applyArtistString(out, options.artistString, true);
+    }
+    return out;
 }
 
 /**
@@ -731,6 +771,8 @@ export async function callPromptLLM({ promptApi, systemPrompt, userPrompt, signa
 
 function cleanLLMOutput(output) {
     return String(output || '')
+        .replace(/<think>[\s\S]*?<\/think>/gi, '')
+        .replace(/<thought>[\s\S]*?<\/thought>/gi, '')
         .trim()
         .replace(/^```(?:json|text|markdown)?\s*\r?\n/i, '')
         .replace(/\r?\n```\s*$/, '')
@@ -783,27 +825,31 @@ const SNIPPET_KEYWORD_ALIASES = [
 ];
 
 /**
- * Select high-signal official MOSS rules/vocab plus the most relevant examples/user snippets
- * within a compact character budget so the prompt API can prioritize reusing the library.
+ * Select enabled official MOSS rules/vocab, matching anime/character tag tables (only when relevant),
+ * and the most relevant examples/user snippets within a compact character budget.
  * @param {Array<object>} snippets
- * @param {{ queryText?: string, presetCategory?: string, maxChars?: number, maxExamples?: number }} [options]
+ * @param {{ queryText?: string, presetCategory?: string, maxChars?: number, maxExamples?: number, maxAnimeGroups?: number }} [options]
  * @returns {Array<object>}
  */
 export function selectRelevantPromptSnippets(snippets = [], {
     queryText = '',
     presetCategory = '',
-    maxChars = 6200,
+    maxChars = 7800,
     maxExamples = 2,
+    maxAnimeGroups = 2,
 } = {}) {
     if (!Array.isArray(snippets) || snippets.length === 0) return [];
-    const usable = snippets.filter(s => s && typeof s.prompt === 'string' && s.prompt.trim());
+    const usable = snippets.filter(s => s && s.enabled !== false && typeof s.prompt === 'string' && s.prompt.trim());
     if (usable.length === 0) return [];
 
     const core = [];
+    const animeGroups = [];
     const candidates = [];
     for (const item of usable) {
         if (item.kind === 'rule' || item.kind === 'vocab') {
             core.push(item);
+        } else if (item.kind === 'anime_tags') {
+            animeGroups.push(item);
         } else {
             candidates.push(item);
         }
@@ -824,6 +870,25 @@ export function selectRelevantPromptSnippets(snippets = [], {
 
     const isTagPreset = /tag|标签/i.test(presetCategory);
 
+    // Match anime series / character tag libraries ONLY when the story/profile mentions them
+    const matchedAnime = [];
+    for (let idx = 0; idx < animeGroups.length; idx++) {
+        const item = animeGroups[idx];
+        const tags = Array.isArray(item.tags) ? item.tags : [];
+        let score = 0;
+        for (const rawTag of tags) {
+            const t = String(rawTag || '').trim().toLowerCase();
+            if (!t || t === '动漫tag' || t === '同人' || t.length < 2) continue;
+            if (haystack.includes(t)) {
+                score += t.length >= 4 ? 10 : 7;
+            }
+        }
+        if (score > 0) {
+            matchedAnime.push({ item, score, idx });
+        }
+    }
+    matchedAnime.sort((a, b) => (b.score - a.score) || (a.idx - b.idx));
+
     const scoredCandidates = candidates.map((item, idx) => {
         const title = String(item.title || '').toLowerCase();
         const cat = String(item.category || '').toLowerCase();
@@ -832,7 +897,7 @@ export function selectRelevantPromptSnippets(snippets = [], {
 
         let score = 0;
         if (item.origin === 'official_moss') score += 2;
-        if (item.source !== 'builtin') score += 3; // Give slight boost to user-imported snippets
+        if (item.source !== 'builtin') score += 3;
         if (isTagPreset && (tags.includes('tag') || tags.includes('标签'))) score += 8;
         if (!isTagPreset && tags.includes('同人')) score += 1.5;
 
@@ -857,6 +922,17 @@ export function selectRelevantPromptSnippets(snippets = [], {
         if (usedChars + entryCost <= maxChars || selected.length === 0) {
             selected.push(item);
             usedChars += entryCost;
+        }
+    }
+
+    let animeCount = 0;
+    for (const { item } of matchedAnime) {
+        if (animeCount >= maxAnimeGroups) break;
+        const entryCost = String(item.title || '').length + String(item.prompt || '').length + 24;
+        if (usedChars + entryCost <= maxChars) {
+            selected.push(item);
+            usedChars += entryCost;
+            animeCount++;
         }
     }
 
@@ -888,7 +964,7 @@ export function formatPromptLibraryForLLM(selectedSnippets = []) {
 
 /**
  * Use the configured prompt API (standalone or ST) to analyze story prose + character profiles
- * + official MOSS prompt library and produce a ready-to-use image generation prompt (<= 2000 chars).
+ * + official MOSS & anime tag prompt library and produce a ready-to-use image generation prompt (<= 2000 chars).
  * @param {object} params
  * @returns {Promise<string>}
  */
@@ -915,14 +991,15 @@ export async function enhancePromptWithLLM({
 
     if (autoIncludePromptLibrary && Array.isArray(promptSnippets) && promptSnippets.length > 0) {
         const selected = selectRelevantPromptSnippets(promptSnippets, {
-            queryText: `${sourceText || ''}\n${markerNote || ''}`,
+            queryText: `${characterContextText || ''}\n${sourceText || ''}\n${markerNote || ''}`,
             presetCategory,
-            maxChars: 6200,
+            maxChars: 7800,
             maxExamples: 2,
+            maxAnimeGroups: 2,
         });
         const libraryText = formatPromptLibraryForLLM(selected);
         if (libraryText) {
-            parts.push(`【参考提示词库（官方 MOSS-Image 规范与精选范例；请尽可能优先复用库内句式、标签顺序与表达，库中无对应内容时再结合正文自行撰写）】\n${libraryText}`);
+            parts.push(`【参考提示词库（已启用的官方 MOSS 规范、视角/姿势词库、动漫作品/角色 Tag 表与精选范例；请尽可能优先复用库内表达与准确 Tag，库中无对应内容时再结合正文自行撰写）】\n${libraryText}`);
         }
     }
 
@@ -954,11 +1031,11 @@ export async function enhancePromptWithLLM({
     const sys = [
         String(systemPrompt || '').trim(),
         [
-            '补充任务：',
-            '1. 先明确角色性别、人数、英文角色名字，并判断是否为同人角色；若为同人角色，必须在提示词中加上英文作品名并尽可能还原原作外貌与身形（服装以正文/档案为准）。',
-            '2. 仔细分析【当前正文与配图位置】与标记附近文本，还原最贴切的一帧静态场景细节，严格融合【角色外貌与服装档案】。',
-            '3. 若提供了【参考提示词库】，尽可能优先使用库内句式、标签顺序与质感表达；库中无对应表达则自己撰写。',
-            `4. 只输出最终可直接送入生图 API 的提示词正文，严格不超过 ${LATENT_MAX_PROMPT_CHARS} 字符，不要输出分析过程、标题或代码块。`,
+            '补充硬性约束（仅内部思考，严禁输出思考过程）：',
+            '1. 开头必须明确人数与性别英文 Tag；若为同人角色，角色名与作品名**必须使用标准英文 Danbooru Tag 形式**（禁止自然语言如 "X from Y"），并尽可能还原原作外貌与身形（当前穿搭以正文/档案为准）。',
+            '2. 必须明确镜头视角/机位/景别与人物姿势/肢体/手部/视线/表情细节，充分还原【当前正文与配图位置】标记附近场景。',
+            '3. 若提供了【参考提示词库】，尽可能优先使用库内的动漫角色/作品 Tag、官方 MOSS 句式与视角/姿势/光影/材质表达；库中无对应表达再自己写。',
+            `4. 只输出最终可直接送入生图 API 的提示词正文，严格不超过 ${LATENT_MAX_PROMPT_CHARS} 字符，严禁输出 Step、思维链、标题或代码块。`,
         ].join('\n'),
     ].filter(Boolean).join('\n\n');
 

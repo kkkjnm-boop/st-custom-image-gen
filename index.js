@@ -1,6 +1,7 @@
 import {
     API_TYPES,
     DEFAULT_API_PROFILES,
+    DEFAULT_ARTIST_STRINGS,
     DEFAULT_INJECT_TEMPLATE,
     DEFAULT_MARKER_TOKEN,
     DEFAULT_PROMPT_API,
@@ -46,7 +47,7 @@ import {
 } from './modules/api.js';
 
 const INJECT_PROMPT_KEY = 'cig_auto_tag_inject';
-const EXT_VERSION = '1.4.1';
+const EXT_VERSION = '1.5.0';
 const FAB_ICON_SVG = `<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18.37 2.63 14 7l-1.59-1.59a2 2 0 0 0-2.82 0L8 7l9 9 1.59-1.59a2 2 0 0 0 0-2.82L17 10l4.37-4.37a2.12 2.12 0 1 0-3-3Z"/><path d="M9 8c-2 3-4 3.5-7 4l8 10c2-1 6-5 6-7"/><path d="M14.5 17.5 4.5 15"/></svg>`;
 
 let initialized = false;
@@ -133,10 +134,24 @@ function getSettings() {
     if (!Array.isArray(settings.promptSnippets)) {
         settings.promptSnippets = cloneData(DEFAULT_SNIPPETS);
     }
+    if (!Array.isArray(settings.artistStrings) || settings.artistStrings.length === 0) {
+        settings.artistStrings = cloneData(DEFAULT_ARTIST_STRINGS);
+    }
+    if (!settings.artistStrings.some(a => a && a.id === settings.activeArtistStringId)) {
+        settings.activeArtistStringId = settings.artistStrings[0].id;
+    }
+    if (typeof settings.artistStringEnabled !== 'boolean') {
+        settings.artistStringEnabled = false;
+    }
     if (prevMossVer < MOSS_LIBRARY_VERSION) {
-        mergeOfficialMossSnippets(settings, { updateExistingNote: true });
+        mergeOfficialMossSnippets(settings, { updateBuiltins: true });
         upgradeUnmodifiedDefaultPresets(settings);
         settings.mossLibraryVersion = MOSS_LIBRARY_VERSION;
+    }
+    for (const snip of settings.promptSnippets) {
+        if (snip && typeof snip.enabled !== 'boolean') {
+            snip.enabled = true;
+        }
     }
     if (!Array.isArray(settings.characterProfiles)) {
         settings.characterProfiles = [];
@@ -150,32 +165,41 @@ function getSettings() {
     return settings;
 }
 
-function mergeOfficialMossSnippets(settings, { updateExistingNote = false } = {}) {
+function mergeOfficialMossSnippets(settings, { updateBuiltins = false } = {}) {
     if (!Array.isArray(settings.promptSnippets)) {
         settings.promptSnippets = [];
     }
     const existingById = new Map(settings.promptSnippets.map(item => [item?.id, item]));
     let added = 0;
+    const toAppend = [];
     const toPrepend = [];
     for (const def of DEFAULT_SNIPPETS) {
         if (!def?.id) continue;
         const existing = existingById.get(def.id);
         if (!existing) {
-            toPrepend.push(cloneData(def));
+            const copy = cloneData(def);
+            if (def.kind === 'anime_tags') {
+                toAppend.push(copy);
+            } else {
+                toPrepend.push(copy);
+            }
             added++;
-        } else if (updateExistingNote && def.origin === 'official_moss' && existing.source === 'builtin') {
+        } else if (updateBuiltins && existing.source === 'builtin') {
+            const keepEnabled = typeof existing.enabled === 'boolean' ? existing.enabled : true;
             existing.title = def.title;
             existing.category = def.category;
             existing.tags = cloneData(def.tags);
             existing.origin = def.origin;
             existing.kind = def.kind;
-            if (def.id === 'snip_demo_note') {
-                existing.prompt = def.prompt;
-            }
+            existing.prompt = def.prompt;
+            existing.enabled = keepEnabled;
         }
     }
     if (toPrepend.length > 0) {
         settings.promptSnippets.unshift(...toPrepend);
+    }
+    if (toAppend.length > 0) {
+        settings.promptSnippets.push(...toAppend);
     }
     return added;
 }
@@ -183,17 +207,30 @@ function mergeOfficialMossSnippets(settings, { updateExistingNote = false } = {}
 function upgradeUnmodifiedDefaultPresets(settings) {
     if (!Array.isArray(settings.promptPresets)) return;
     const fingerprints = {
-        preset_latent_moss: '严格保持提供的角色外貌、发型瞳色、标志特征与当前穿着服装一致',
-        preset_latent_tags: '开头放质量词与核心 Danbooru 标签',
-        preset_latent_landscape: '改写为一段具象的英文横幅电影感插画/摄影画面描述',
-        preset_passthrough: '将输入内容结合角色外貌与服装信息直接整理为清晰、忠实原意的生图提示词',
+        preset_latent_moss: [
+            '严格保持提供的角色外貌、发型瞳色、标志特征与当前穿着服装一致',
+            '【先明确角色信息（内部判断并在提示词最开头直接写明）】',
+        ],
+        preset_latent_tags: [
+            '开头放质量词与核心 Danbooru 标签',
+            '严格遵循 OpenMOSS 官方推荐标签顺序：Quality -> Score -> Meta -> Year -> Character -> Series -> General',
+        ],
+        preset_latent_landscape: [
+            '改写为一段具象的英文横幅电影感插画/摄影画面描述',
+            '先在英文提示词开头明确角色人数、性别与英文角色名；判断是否为同人角色',
+        ],
+        preset_passthrough: [
+            '将输入内容结合角色外貌与服装信息直接整理为清晰、忠实原意的生图提示词',
+            '将输入内容结合角色档案整理为清晰、忠实原意的英文生图提示词',
+        ],
     };
     const defaultMap = new Map(DEFAULT_PROMPT_PRESETS.map(p => [p.id, p]));
     for (const preset of settings.promptPresets) {
-        const fp = fingerprints[preset?.id];
+        const fps = fingerprints[preset?.id];
         const nextDef = defaultMap.get(preset?.id);
-        if (!fp || !nextDef) continue;
-        if (String(preset.systemPrompt || '').includes(fp)) {
+        if (!fps || !nextDef) continue;
+        const sys = String(preset.systemPrompt || '');
+        if (fps.some(fp => sys.includes(fp))) {
             preset.name = nextDef.name;
             preset.systemPrompt = nextDef.systemPrompt;
             if (preset.id === 'preset_latent_tags' && String(preset.prefix || '').trim() === 'best quality, highres, masterpiece,') {
@@ -215,6 +252,24 @@ function getActiveApiProfile() {
 function getActivePreset() {
     const s = getSettings();
     return s.promptPresets.find(p => p.id === s.activePresetId) || s.promptPresets[0];
+}
+
+function getActiveArtistString() {
+    const s = getSettings();
+    if (!Array.isArray(s.artistStrings) || s.artistStrings.length === 0) {
+        s.artistStrings = cloneData(DEFAULT_ARTIST_STRINGS);
+    }
+    return s.artistStrings.find(a => a.id === s.activeArtistStringId) || s.artistStrings[0];
+}
+
+function getActiveArtistStringOptions() {
+    const s = getSettings();
+    const active = getActiveArtistString();
+    const content = String(active?.content || '').trim();
+    return {
+        artistString: content,
+        artistStringEnabled: Boolean(s.artistStringEnabled && content),
+    };
 }
 
 function getActiveCharacter() {
@@ -698,6 +753,29 @@ function syncStudioDropdowns() {
             snipSel.value = prev;
         }
     }
+
+    const artistEnableEl = document.getElementById('cig_st_artist_enable');
+    const artistSel = document.getElementById('cig_st_artist_select');
+    const artistPreview = document.getElementById('cig_st_artist_preview');
+    const activeArtist = getActiveArtistString();
+    if (artistEnableEl) {
+        artistEnableEl.checked = Boolean(s.artistStringEnabled);
+    }
+    if (artistSel && Array.isArray(s.artistStrings)) {
+        artistSel.innerHTML = s.artistStrings
+            .map(a => `<option value="${escapeHtml(a.id)}">${escapeHtml(a.name)}</option>`)
+            .join('');
+        artistSel.value = activeArtist.id;
+    }
+    if (artistPreview) {
+        if (s.artistStringEnabled && activeArtist?.content?.trim()) {
+            artistPreview.textContent = `已启用前置：${activeArtist.content.trim()}`;
+        } else if (s.artistStringEnabled) {
+            artistPreview.textContent = '已启用画师串，但当前选中条目内容为空';
+        } else {
+            artistPreview.textContent = '未启用画师串（启用后将自动加在生图提示词最前面）';
+        }
+    }
 }
 
 function renderStudioCharChips() {
@@ -907,6 +985,28 @@ function renderApiPanel() {
     syncStudioDropdowns();
 }
 
+function renderArtistStringPanel() {
+    const s = getSettings();
+    const sel = document.getElementById('cig_artist_select');
+    if (!sel) return;
+    const active = getActiveArtistString();
+    s.activeArtistStringId = active.id;
+
+    sel.innerHTML = s.artistStrings
+        .map(a => `<option value="${escapeHtml(a.id)}">${escapeHtml(a.name)}</option>`)
+        .join('');
+    sel.value = active.id;
+
+    const enableEl = document.getElementById('cig_artist_enabled');
+    if (enableEl) enableEl.checked = Boolean(s.artistStringEnabled);
+    const nameEl = document.getElementById('cig_artist_name');
+    if (nameEl) nameEl.value = active.name || '';
+    const noteEl = document.getElementById('cig_artist_note');
+    if (noteEl) noteEl.value = active.note || '';
+    const contentEl = document.getElementById('cig_artist_content');
+    if (contentEl) contentEl.value = active.content || '';
+}
+
 function renderPresetPanel() {
     const s = getSettings();
     const sel = document.getElementById('cig_preset_select');
@@ -926,6 +1026,7 @@ function renderPresetPanel() {
     document.getElementById('cig_preset_suffix').value = active.suffix || '';
     document.getElementById('cig_preset_negative').value = active.negativePrompt || '';
     document.getElementById('cig_preset_system').value = active.systemPrompt || '';
+    renderArtistStringPanel();
     syncStudioDropdowns();
 }
 
@@ -961,6 +1062,8 @@ function renderSettingsPanels() {
     document.getElementById('cig_llm_ctx_count').value = s.llmContextMessages ?? 4;
     const useLibEl = document.getElementById('cig_llm_use_library');
     if (useLibEl) useLibEl.checked = s.autoIncludePromptLibrary !== false;
+    const libTopToggle = document.getElementById('cig_lib_enable_all_llm');
+    if (libTopToggle) libTopToggle.checked = s.autoIncludePromptLibrary !== false;
 
     // General
     document.getElementById('cig_fab_opacity').value = String(s.floatingBallOpacity ?? 0.92);
@@ -972,23 +1075,40 @@ function renderSettingsPanels() {
     switchSettingsSubTab(s.activeSettingsSubTab || 'inject');
 }
 
-function renderSnippetList() {
-    const s = getSettings();
-    const listEl = document.getElementById('cig_snippet_list');
-    const countEl = document.getElementById('cig_snippet_count');
-    const searchEl = document.getElementById('cig_snippet_search');
-    if (!listEl) return;
+const KNOWN_SNIPPET_CATS = new Set(['官方MOSS·规则', '官方MOSS·词库', '官方MOSS·示例', '动漫作品·角色Tag']);
 
-    const query = String(searchEl?.value || '').trim().toLowerCase();
-    const filtered = s.promptSnippets.filter(item => {
+function getFilteredSnippets() {
+    const s = getSettings();
+    const query = String(document.getElementById('cig_snippet_search')?.value || '').trim().toLowerCase();
+    const catFilter = String(document.getElementById('cig_snippet_cat_filter')?.value || '').trim();
+    return s.promptSnippets.filter(item => {
+        if (catFilter === '__other__') {
+            if (KNOWN_SNIPPET_CATS.has(item.category || '')) return false;
+        } else if (catFilter) {
+            if ((item.category || '') !== catFilter) return false;
+        }
         if (!query) return true;
         return [item.title, item.category, item.prompt, ...(item.tags || [])]
             .join(' ')
             .toLowerCase()
             .includes(query);
     });
+}
+
+function renderSnippetList() {
+    const s = getSettings();
+    const listEl = document.getElementById('cig_snippet_list');
+    const countEl = document.getElementById('cig_snippet_count');
+    const enabledCountEl = document.getElementById('cig_snippet_enabled_count');
+    const libTopToggle = document.getElementById('cig_lib_enable_all_llm');
+    if (!listEl) return;
+
+    if (libTopToggle) libTopToggle.checked = s.autoIncludePromptLibrary !== false;
+    const filtered = getFilteredSnippets();
+    const enabledTotal = s.promptSnippets.filter(item => item && item.enabled !== false).length;
 
     if (countEl) countEl.textContent = String(s.promptSnippets.length);
+    if (enabledCountEl) enabledCountEl.textContent = String(enabledTotal);
     syncStudioDropdowns();
 
     if (filtered.length === 0) {
@@ -997,28 +1117,37 @@ function renderSnippetList() {
     }
 
     listEl.innerHTML = filtered
-        .map(item => `
-            <div class="cig-snippet-card" data-snip-id="${escapeHtml(item.id)}">
-                <div class="cig-snippet-header">
-                    <span class="cig-snippet-title" title="${escapeHtml(item.title)}">${escapeHtml(item.title)}</span>
-                    <span class="cig-snippet-badge">${escapeHtml(item.category || '片段')}</span>
+        .map(item => {
+            const isEnabled = item.enabled !== false;
+            return `
+                <div class="cig-snippet-card${isEnabled ? '' : ' is-disabled'}" data-snip-id="${escapeHtml(item.id)}">
+                    <div class="cig-snippet-header">
+                        <span class="cig-snippet-title" title="${escapeHtml(item.title)}">${escapeHtml(item.title)}</span>
+                        <div class="cig-row" style="gap:6px;flex-shrink:0;">
+                            <label class="cig-snippet-toggle" title="勾选后，识图词 API 将优先参考复用此词条">
+                                <input type="checkbox" data-snip-toggle="1" ${isEnabled ? 'checked' : ''} />
+                                <span>启用</span>
+                            </label>
+                            <span class="cig-snippet-badge">${escapeHtml(item.category || '片段')}</span>
+                        </div>
+                    </div>
+                    <div class="cig-snippet-text">${escapeHtml(item.prompt)}</div>
+                    <div class="cig-snippet-actions">
+                        <button type="button" class="menu_button cig-btn-sm" data-snip-act="studio">
+                            <i class="fa-solid fa-wand-magic-sparkles"></i> 生图
+                        </button>
+                        <button type="button" class="menu_button cig-btn-sm" data-snip-act="prefix">+前置</button>
+                        <button type="button" class="menu_button cig-btn-sm" data-snip-act="suffix">+后置</button>
+                        <button type="button" class="menu_button cig-btn-sm" data-snip-act="copy">
+                            <i class="fa-solid fa-copy"></i>
+                        </button>
+                        <button type="button" class="menu_button cig-btn-sm" data-snip-act="delete">
+                            <i class="fa-solid fa-trash"></i>
+                        </button>
+                    </div>
                 </div>
-                <div class="cig-snippet-text">${escapeHtml(item.prompt)}</div>
-                <div class="cig-snippet-actions">
-                    <button type="button" class="menu_button cig-btn-sm" data-snip-act="studio">
-                        <i class="fa-solid fa-wand-magic-sparkles"></i> 生图
-                    </button>
-                    <button type="button" class="menu_button cig-btn-sm" data-snip-act="prefix">+前置</button>
-                    <button type="button" class="menu_button cig-btn-sm" data-snip-act="suffix">+后置</button>
-                    <button type="button" class="menu_button cig-btn-sm" data-snip-act="copy">
-                        <i class="fa-solid fa-copy"></i>
-                    </button>
-                    <button type="button" class="menu_button cig-btn-sm" data-snip-act="delete">
-                        <i class="fa-solid fa-trash"></i>
-                    </button>
-                </div>
-            </div>
-        `)
+            `;
+        })
         .join('');
 }
 
@@ -1550,7 +1679,9 @@ async function processMessageMarkers(messageIndex, opts = {}) {
                 messageIndex,
             });
 
-            const finalPrompt = buildFinalPrompt(craftedPrompt, preset);
+            const finalPrompt = buildFinalPrompt(craftedPrompt, preset, {
+                ...getActiveArtistStringOptions(),
+            });
             const finalNeg = [preset.negativePrompt || '', charNeg].filter(Boolean).join(', ');
 
             updateFloatingIndicators(`生图 ${i + 1}/${totalToProcess}...`);
@@ -1648,6 +1779,7 @@ async function runStudioGeneration() {
     const preset = s.promptPresets.find(x => x.id === document.getElementById('cig_st_preset').value) || getActivePreset();
     const finalPrompt = buildFinalPrompt(rawInput, preset, {
         applyAffixes: document.getElementById('cig_st_affix').checked,
+        ...getActiveArtistStringOptions(),
     });
     const finalNeg = document.getElementById('cig_st_neg').value.trim();
     const dim = normalizeLatentDimensions(
@@ -1807,6 +1939,22 @@ function bindPanelEvents() {
 
     // ---- Studio events ----
     document.getElementById('cig_st_goto_chars').addEventListener('click', () => switchTab('characters'));
+    document.getElementById('cig_st_goto_artist')?.addEventListener('click', () => {
+        switchTab('presets');
+        document.getElementById('cig_artist_section')?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+    });
+    document.getElementById('cig_st_artist_enable')?.addEventListener('change', e => {
+        getSettings().artistStringEnabled = Boolean(e.target.checked);
+        saveSettings();
+        renderArtistStringPanel();
+        syncStudioDropdowns();
+    });
+    document.getElementById('cig_st_artist_select')?.addEventListener('change', e => {
+        getSettings().activeArtistStringId = e.target.value;
+        saveSettings();
+        renderArtistStringPanel();
+        syncStudioDropdowns();
+    });
     document.getElementById('cig_st_scan_btn').addEventListener('click', async () => {
         const ctx = getCtx();
         if (!ctx?.chat?.length) {
@@ -2387,23 +2535,60 @@ function bindPanelEvents() {
     });
 
     document.getElementById('cig_snippet_search').addEventListener('input', () => renderSnippetList());
+    document.getElementById('cig_snippet_cat_filter')?.addEventListener('change', () => renderSnippetList());
+    document.getElementById('cig_lib_enable_all_llm')?.addEventListener('change', e => {
+        const enabled = Boolean(e.target.checked);
+        getSettings().autoIncludePromptLibrary = enabled;
+        const settingsToggle = document.getElementById('cig_llm_use_library');
+        if (settingsToggle) settingsToggle.checked = enabled;
+        saveSettings();
+    });
+    document.getElementById('cig_snippet_enable_filtered')?.addEventListener('click', () => {
+        const list = getFilteredSnippets();
+        for (const item of list) item.enabled = true;
+        saveSettings();
+        renderSnippetList();
+        notify('success', `已启用当前筛选的 ${list.length} 条词库`);
+    });
+    document.getElementById('cig_snippet_disable_filtered')?.addEventListener('click', () => {
+        const list = getFilteredSnippets();
+        for (const item of list) item.enabled = false;
+        saveSettings();
+        renderSnippetList();
+        notify('info', `已停用当前筛选的 ${list.length} 条词库`);
+    });
     document.getElementById('cig_snippet_export_btn').addEventListener('click', () => {
         downloadTextFile('cig-snippets.json', JSON.stringify({ promptSnippets: getSettings().promptSnippets }, null, 2));
     });
     document.getElementById('cig_snippet_restore_moss_btn')?.addEventListener('click', () => {
         const s = getSettings();
-        const added = mergeOfficialMossSnippets(s, { updateExistingNote: true });
+        const added = mergeOfficialMossSnippets(s, { updateBuiltins: true });
         s.mossLibraryVersion = MOSS_LIBRARY_VERSION;
         saveSettings();
         renderSnippetList();
-        notify('success', added > 0 ? `已补全 ${added} 条官方 MOSS 提示词库条目` : '官方 MOSS 提示词库已是完整状态');
+        notify('success', added > 0 ? `已补全 ${added} 条官方 MOSS 与动漫 Tag 词库` : '官方 MOSS 与动漫 Tag 词库已是完整最新状态');
     });
     document.getElementById('cig_snippet_clear_btn').addEventListener('click', async () => {
-        if (!(await askConfirm('清空导入片段', '确定删除所有外部导入的片段吗？（保留示例片段）'))) return;
+        if (!(await askConfirm('清空导入片段', '确定删除所有外部导入的片段吗？（保留内置官方与动漫词库）'))) return;
         const s = getSettings();
         s.promptSnippets = s.promptSnippets.filter(item => item.source === 'builtin');
         saveSettings();
         renderSnippetList();
+    });
+    document.getElementById('cig_snippet_list').addEventListener('change', e => {
+        const toggle = e.target.closest('input[data-snip-toggle]');
+        if (!toggle) return;
+        const card = e.target.closest('.cig-snippet-card');
+        const s = getSettings();
+        const item = s.promptSnippets.find(x => x.id === card?.dataset.snipId);
+        if (!item) return;
+        item.enabled = Boolean(toggle.checked);
+        saveSettings();
+        card.classList.toggle('is-disabled', !item.enabled);
+        const enabledCountEl = document.getElementById('cig_snippet_enabled_count');
+        if (enabledCountEl) {
+            enabledCountEl.textContent = String(s.promptSnippets.filter(x => x && x.enabled !== false).length);
+        }
     });
     document.getElementById('cig_snippet_list').addEventListener('click', async e => {
         const btn = e.target.closest('button[data-snip-act]');
@@ -2436,6 +2621,87 @@ function bindPanelEvents() {
             renderSnippetList();
         }
     });
+
+    // ---- Artist String events ----
+    document.getElementById('cig_artist_enabled')?.addEventListener('change', e => {
+        getSettings().artistStringEnabled = Boolean(e.target.checked);
+        saveSettings();
+        syncStudioDropdowns();
+    });
+    document.getElementById('cig_artist_select')?.addEventListener('change', e => {
+        getSettings().activeArtistStringId = e.target.value;
+        saveSettings();
+        renderArtistStringPanel();
+        syncStudioDropdowns();
+    });
+    document.getElementById('cig_artist_add')?.addEventListener('click', async () => {
+        const name = await askInput('新建画师串', '请输入画师串名称：', '自定义画师串');
+        if (!name?.trim()) return;
+        const s = getSettings();
+        const item = {
+            id: makeId('artist'),
+            name: name.trim(),
+            content: '',
+            note: '',
+        };
+        s.artistStrings.push(item);
+        s.activeArtistStringId = item.id;
+        saveSettings();
+        renderArtistStringPanel();
+        syncStudioDropdowns();
+        document.getElementById('cig_artist_content')?.focus();
+        notify('success', `已新建画师串“${item.name}”`);
+    });
+    document.getElementById('cig_artist_dup')?.addEventListener('click', () => {
+        const s = getSettings();
+        const cur = getActiveArtistString();
+        const copy = { ...cloneData(cur), id: makeId('artist'), name: `${cur.name} (副本)` };
+        s.artistStrings.push(copy);
+        s.activeArtistStringId = copy.id;
+        saveSettings();
+        renderArtistStringPanel();
+        syncStudioDropdowns();
+        notify('success', `已复制画师串“${copy.name}”`);
+    });
+    document.getElementById('cig_artist_del')?.addEventListener('click', async () => {
+        const s = getSettings();
+        if (s.artistStrings.length <= 1) {
+            notify('warning', '至少保留一条画师串配置');
+            return;
+        }
+        const cur = getActiveArtistString();
+        if (!(await askConfirm('删除画师串', `确定删除画师串“${cur.name}”吗？`))) return;
+        s.artistStrings = s.artistStrings.filter(a => a.id !== cur.id);
+        s.activeArtistStringId = s.artistStrings[0].id;
+        saveSettings();
+        renderArtistStringPanel();
+        syncStudioDropdowns();
+        notify('info', '已删除画师串');
+    });
+    const saveArtistForm = (showToast = false) => {
+        const cur = getActiveArtistString();
+        const nameVal = String(document.getElementById('cig_artist_name')?.value || '').trim();
+        const noteVal = String(document.getElementById('cig_artist_note')?.value || '').trim();
+        const contentVal = String(document.getElementById('cig_artist_content')?.value || '').trim();
+        if (nameVal) cur.name = nameVal;
+        cur.note = noteVal;
+        cur.content = contentVal;
+        saveSettings();
+        renderArtistStringPanel();
+        syncStudioDropdowns();
+        if (showToast) {
+            notify('success', `已保存画师串“${cur.name}”`);
+        }
+    };
+    document.getElementById('cig_artist_name')?.addEventListener('change', () => saveArtistForm(false));
+    document.getElementById('cig_artist_note')?.addEventListener('change', () => saveArtistForm(false));
+    document.getElementById('cig_artist_content')?.addEventListener('input', () => {
+        const cur = getActiveArtistString();
+        cur.content = String(document.getElementById('cig_artist_content')?.value || '');
+        saveSettings();
+        syncStudioDropdowns();
+    });
+    document.getElementById('cig_artist_save')?.addEventListener('click', () => saveArtistForm(true));
 
     // ---- Presets events ----
     document.getElementById('cig_preset_select').addEventListener('change', e => {
@@ -2547,7 +2813,10 @@ function bindPanelEvents() {
     bindSetting('cig_max_per_msg', 'maxImagesPerMessage', v => Math.max(1, Math.min(5, Number(v) || 2)));
     bindSetting('cig_insert_mode', 'insertMode');
     bindSetting('cig_llm_use_ctx', 'llmUseChatContext', Boolean);
-    bindSetting('cig_llm_use_library', 'autoIncludePromptLibrary', Boolean);
+    bindSetting('cig_llm_use_library', 'autoIncludePromptLibrary', Boolean, v => {
+        const topToggle = document.getElementById('cig_lib_enable_all_llm');
+        if (topToggle) topToggle.checked = Boolean(v);
+    });
     bindSetting('cig_llm_ctx_count', 'llmContextMessages', v => Math.max(0, Math.min(20, Number(v) || 0)));
     bindSetting('cig_save_to_server', 'saveToServer', Boolean);
     bindSetting('cig_max_history', 'maxHistory', v => Math.max(5, Math.min(200, Number(v) || 40)));

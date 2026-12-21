@@ -604,6 +604,28 @@
     flex-wrap: wrap;
 }
 
+.cig-window .cig-snippet-card.is-disabled {
+    opacity: 0.56;
+    border-style: dashed;
+}
+
+.cig-window .cig-snippet-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 0.78em;
+    cursor: pointer;
+    flex-shrink: 0;
+    user-select: none;
+}
+
+.cig-window .cig-ellipsis {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
 /* Studio preview area */
 .cig-window .cig-studio-preview {
     border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.14));
