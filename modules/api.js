@@ -738,8 +738,157 @@ function cleanLLMOutput(output) {
 }
 
 /**
+ * Cleanly trim a generated prompt to maxChars at a natural sentence/clause/word boundary.
+ * @param {string} prompt
+ * @param {number} [maxChars]
+ * @returns {string}
+ */
+export function truncatePromptCleanly(prompt, maxChars = LATENT_MAX_PROMPT_CHARS) {
+    const clean = String(prompt || '').trim();
+    const limit = Math.max(64, Number(maxChars) || LATENT_MAX_PROMPT_CHARS);
+    if (clean.length <= limit) return clean;
+
+    const slice = clean.slice(0, limit);
+    const minCut = Math.floor(limit * 0.6);
+    const boundaryMatches = [
+        slice.lastIndexOf('. '),
+        slice.lastIndexOf('! '),
+        slice.lastIndexOf('? '),
+        slice.lastIndexOf('\n'),
+        slice.lastIndexOf('; '),
+        slice.lastIndexOf(', '),
+        slice.lastIndexOf(' '),
+    ];
+    for (const idx of boundaryMatches) {
+        if (idx >= minCut) {
+            const ch = slice[idx];
+            const end = (ch === '.' || ch === '!' || ch === '?') ? idx + 1 : idx;
+            return slice.slice(0, end).replace(/[,;\s]+$/, '').trim();
+        }
+    }
+    return slice.trimEnd();
+}
+
+const SNIPPET_KEYWORD_ALIASES = [
+    { terms: ['雨', '雨夜', '淋雨', '伞', 'rain', 'umbrella', 'puddle', 'wet'], tags: ['雨夜', '便利店', '街景'] },
+    { terms: ['便利店', '夜晚', '夜街', '霓虹', '店门', 'convenience', 'night', 'neon'], tags: ['便利店', '雨夜', '街景', '电影感'] },
+    { terms: ['街', '路口', '十字路口', '车站', '黄昏', '傍晚', '通勤', 'street', 'crosswalk', 'station', 'dusk'], tags: ['街头', '黄昏', '人像'] },
+    { terms: ['床', '卧室', '酒店', '台灯', '暖光', '房间', 'bed', 'bedroom', 'hotel', 'lamp', 'indoor'], tags: ['室内', '暖光', '卧室', '酒店'] },
+    { terms: ['黑板', '教室', '粉笔', '学校', 'chalkboard', 'classroom', 'chalk'], tags: ['黑板', '教室', '文字渲染'] },
+    { terms: ['便利贴', '纸条', '字', '写着', '招牌', '海报', '中文', 'note', 'sign', 'text', 'menu'], tags: ['文字渲染', '中文', '便利贴'] },
+    { terms: ['tag', '标签', 'booru', 'danbooru'], tags: ['标签', 'Tag'] },
+    { terms: ['樱花', '树下', '读书', '书', 'sakura', 'cherry', 'book', 'reading'], tags: ['樱花', '阅读', '日系'] },
+    { terms: ['cos', 'cosplay', '同人', '原作', '角色', 'anime', 'blue archive', 'arknights', 'fate'], tags: ['同人', '二次元'] },
+    { terms: ['横', '宽', '风景', '电影', 'cinematic', 'wide', 'landscape'], tags: ['横图', '电影感'] },
+];
+
+/**
+ * Select high-signal official MOSS rules/vocab plus the most relevant examples/user snippets
+ * within a compact character budget so the prompt API can prioritize reusing the library.
+ * @param {Array<object>} snippets
+ * @param {{ queryText?: string, presetCategory?: string, maxChars?: number, maxExamples?: number }} [options]
+ * @returns {Array<object>}
+ */
+export function selectRelevantPromptSnippets(snippets = [], {
+    queryText = '',
+    presetCategory = '',
+    maxChars = 6200,
+    maxExamples = 2,
+} = {}) {
+    if (!Array.isArray(snippets) || snippets.length === 0) return [];
+    const usable = snippets.filter(s => s && typeof s.prompt === 'string' && s.prompt.trim());
+    if (usable.length === 0) return [];
+
+    const core = [];
+    const candidates = [];
+    for (const item of usable) {
+        if (item.kind === 'rule' || item.kind === 'vocab') {
+            core.push(item);
+        } else {
+            candidates.push(item);
+        }
+    }
+
+    const haystack = `${queryText}\n${presetCategory}`.toLowerCase();
+    const boostedTags = new Set();
+    for (const group of SNIPPET_KEYWORD_ALIASES) {
+        if (group.terms.some(t => haystack.includes(t.toLowerCase()))) {
+            for (const tag of group.tags) boostedTags.add(tag.toLowerCase());
+        }
+    }
+
+    const rawTokens = haystack
+        .split(/[\s,.;:!?()[\]{}"'“”‘’、，。！？；：/\n]+/)
+        .map(t => t.trim())
+        .filter(t => t.length >= 2);
+
+    const isTagPreset = /tag|标签/i.test(presetCategory);
+
+    const scoredCandidates = candidates.map((item, idx) => {
+        const title = String(item.title || '').toLowerCase();
+        const cat = String(item.category || '').toLowerCase();
+        const tags = Array.isArray(item.tags) ? item.tags.map(t => String(t).toLowerCase()) : [];
+        const body = String(item.prompt || '').toLowerCase();
+
+        let score = 0;
+        if (item.origin === 'official_moss') score += 2;
+        if (item.source !== 'builtin') score += 3; // Give slight boost to user-imported snippets
+        if (isTagPreset && (tags.includes('tag') || tags.includes('标签'))) score += 8;
+        if (!isTagPreset && tags.includes('同人')) score += 1.5;
+
+        for (const tag of tags) {
+            if (boostedTags.has(tag)) score += 6;
+            if (haystack.includes(tag)) score += 4;
+        }
+        for (const tok of rawTokens) {
+            if (title.includes(tok)) score += 3;
+            else if (cat.includes(tok)) score += 1.5;
+            else if (tok.length >= 3 && body.includes(tok)) score += 1;
+        }
+        return { item, score, idx };
+    });
+
+    scoredCandidates.sort((a, b) => (b.score - a.score) || (a.idx - b.idx));
+
+    const selected = [];
+    let usedChars = 0;
+    for (const item of core) {
+        const entryCost = String(item.title || '').length + String(item.prompt || '').length + 24;
+        if (usedChars + entryCost <= maxChars || selected.length === 0) {
+            selected.push(item);
+            usedChars += entryCost;
+        }
+    }
+
+    let exampleCount = 0;
+    for (const { item } of scoredCandidates) {
+        if (exampleCount >= maxExamples) break;
+        const entryCost = String(item.title || '').length + String(item.prompt || '').length + 24;
+        if (usedChars + entryCost <= maxChars) {
+            selected.push(item);
+            usedChars += entryCost;
+            exampleCount++;
+        }
+    }
+
+    return selected;
+}
+
+/**
+ * Format selected prompt snippets as a concise reference section for the prompt API.
+ * @param {Array<object>} selectedSnippets
+ * @returns {string}
+ */
+export function formatPromptLibraryForLLM(selectedSnippets = []) {
+    if (!Array.isArray(selectedSnippets) || selectedSnippets.length === 0) return '';
+    return selectedSnippets
+        .map((item, idx) => `${idx + 1}. [${item.category || '词库'}] ${item.title || '参考条目'}\n${String(item.prompt || '').trim()}`)
+        .join('\n\n');
+}
+
+/**
  * Use the configured prompt API (standalone or ST) to analyze story prose + character profiles
- * and produce a ready-to-use image generation prompt.
+ * + official MOSS prompt library and produce a ready-to-use image generation prompt (<= 2000 chars).
  * @param {object} params
  * @returns {Promise<string>}
  */
@@ -748,6 +897,9 @@ export async function enhancePromptWithLLM({
     sourceText,
     markerNote = '',
     characterContextText = '',
+    promptSnippets = [],
+    autoIncludePromptLibrary = true,
+    presetCategory = '',
     systemPrompt,
     useChatContext = true,
     contextMessages = 4,
@@ -759,6 +911,19 @@ export async function enhancePromptWithLLM({
 
     if (characterContextText && characterContextText.trim()) {
         parts.push(characterContextText.trim());
+    }
+
+    if (autoIncludePromptLibrary && Array.isArray(promptSnippets) && promptSnippets.length > 0) {
+        const selected = selectRelevantPromptSnippets(promptSnippets, {
+            queryText: `${sourceText || ''}\n${markerNote || ''}`,
+            presetCategory,
+            maxChars: 6200,
+            maxExamples: 2,
+        });
+        const libraryText = formatPromptLibraryForLLM(selected);
+        if (libraryText) {
+            parts.push(`【参考提示词库（官方 MOSS-Image 规范与精选范例；请尽可能优先复用库内句式、标签顺序与表达，库中无对应内容时再结合正文自行撰写）】\n${libraryText}`);
+        }
     }
 
     if (useChatContext && ctx && Array.isArray(ctx.chat) && ctx.chat.length > 0 && contextMessages > 0) {
@@ -788,15 +953,22 @@ export async function enhancePromptWithLLM({
     const userPrompt = parts.join('\n\n') || '请根据当前场景生成一段适合配图的画面提示词。';
     const sys = [
         String(systemPrompt || '').trim(),
-        '补充任务：请识别【当前正文与配图位置】中与插入点最相关的一帧静态画面，并严格融合【角色外貌与服装档案】中的外貌、外观特征和当前穿搭（除非正文中明确描写换装或变化）。只输出最终可直接送入生图 API 的提示词本身。',
+        [
+            '补充任务：',
+            '1. 先明确角色性别、人数、英文角色名字，并判断是否为同人角色；若为同人角色，必须在提示词中加上英文作品名并尽可能还原原作外貌与身形（服装以正文/档案为准）。',
+            '2. 仔细分析【当前正文与配图位置】与标记附近文本，还原最贴切的一帧静态场景细节，严格融合【角色外貌与服装档案】。',
+            '3. 若提供了【参考提示词库】，尽可能优先使用库内句式、标签顺序与质感表达；库中无对应表达则自己撰写。',
+            `4. 只输出最终可直接送入生图 API 的提示词正文，严格不超过 ${LATENT_MAX_PROMPT_CHARS} 字符，不要输出分析过程、标题或代码块。`,
+        ].join('\n'),
     ].filter(Boolean).join('\n\n');
 
-    return await callPromptLLM({
+    const rawOutput = await callPromptLLM({
         promptApi: promptApi || { mode: PROMPT_API_MODES.SILLYTAVERN },
         systemPrompt: sys,
         userPrompt,
         signal,
     });
+    return truncatePromptCleanly(rawOutput, LATENT_MAX_PROMPT_CHARS);
 }
 
 /**

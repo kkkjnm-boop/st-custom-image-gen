@@ -16,7 +16,7 @@
         <div class="cig-win-title">
             <span class="cig-logo-dot"><i class="fa-solid fa-paintbrush"></i></span>
             <span>生图助手</span>
-            <span class="cig-hint" style="font-weight:400;opacity:0.65;">v1.4.0</span>
+            <span class="cig-hint" style="font-weight:400;opacity:0.65;">v1.4.1</span>
             <span id="cig_win_status_pill" class="cig-status-pill hidden"></span>
         </div>
         <div class="cig-win-controls">
@@ -326,9 +326,12 @@
 
             <hr class="cig-divider" />
 
-            <div class="cig-row cig-row-between">
+            <div class="cig-row cig-row-between cig-row-wrap">
                 <b>已保存片段库 (<span id="cig_snippet_count">0</span>)</b>
-                <div class="cig-row">
+                <div class="cig-row cig-row-wrap">
+                    <button id="cig_snippet_restore_moss_btn" type="button" class="menu_button cig-btn-sm" title="补全或更新内置官方 OpenMOSS/MOSS-Image 提示词库">
+                        <i class="fa-solid fa-rotate-right"></i> 补全官方 MOSS 词库
+                    </button>
                     <button id="cig_snippet_export_btn" type="button" class="menu_button cig-btn-sm">
                         <i class="fa-solid fa-download"></i> 导出
                     </button>
@@ -337,6 +340,7 @@
                     </button>
                 </div>
             </div>
+            <span class="cig-hint">已内置 OpenMOSS/MOSS-Image 官方规则、词库与示例；识图词 API 启用后会优先参考复用（库中无对应表达再自行撰写）。</span>
             <input id="cig_snippet_search" type="text" class="text_pole" placeholder="搜索片段标题、标签或提示词内容..." />
             <div id="cig_snippet_list" class="cig-snippet-list"></div>
         </div>
@@ -549,6 +553,11 @@
                         <input id="cig_llm_ctx_count" type="number" class="text_pole" min="0" max="20" value="4" />
                     </label>
                 </div>
+
+                <label class="checkbox_label" for="cig_llm_use_library">
+                    <input id="cig_llm_use_library" type="checkbox" checked />
+                    <span>自动引用「词库」中的官方 MOSS 提示词给识图词 API（优先复用，库无则自写）</span>
+                </label>
 
                 <div class="cig-row cig-row-between cig-row-wrap">
                     <span class="cig-hint">该 API 同时用于「识别标记生成提示词」和「AI 提取角色外貌/换装」。</span>

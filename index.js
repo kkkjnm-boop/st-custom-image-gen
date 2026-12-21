@@ -11,6 +11,7 @@ import {
     INSERT_MODES,
     LATENT_NOVELAI_BASE_URL,
     MODULE_NAME,
+    MOSS_LIBRARY_VERSION,
     PROMPT_API_MODES,
     cloneData,
     escapeHtml,
@@ -45,7 +46,7 @@ import {
 } from './modules/api.js';
 
 const INJECT_PROMPT_KEY = 'cig_auto_tag_inject';
-const EXT_VERSION = '1.4.0';
+const EXT_VERSION = '1.4.1';
 const FAB_ICON_SVG = `<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18.37 2.63 14 7l-1.59-1.59a2 2 0 0 0-2.82 0L8 7l9 9 1.59-1.59a2 2 0 0 0 0-2.82L17 10l4.37-4.37a2.12 2.12 0 1 0-3-3Z"/><path d="M9 8c-2 3-4 3.5-7 4l8 10c2-1 6-5 6-7"/><path d="M14.5 17.5 4.5 15"/></svg>`;
 
 let initialized = false;
@@ -82,6 +83,7 @@ function getSettings() {
         ctx.extensionSettings[MODULE_NAME] = cloneData(DEFAULT_SETTINGS);
     }
     const settings = ctx.extensionSettings[MODULE_NAME];
+    const prevMossVer = Number(settings.mossLibraryVersion || 0);
     for (const [key, value] of Object.entries(DEFAULT_SETTINGS)) {
         if (!Object.prototype.hasOwnProperty.call(settings, key)) {
             settings[key] = cloneData(value);
@@ -131,6 +133,11 @@ function getSettings() {
     if (!Array.isArray(settings.promptSnippets)) {
         settings.promptSnippets = cloneData(DEFAULT_SNIPPETS);
     }
+    if (prevMossVer < MOSS_LIBRARY_VERSION) {
+        mergeOfficialMossSnippets(settings, { updateExistingNote: true });
+        upgradeUnmodifiedDefaultPresets(settings);
+        settings.mossLibraryVersion = MOSS_LIBRARY_VERSION;
+    }
     if (!Array.isArray(settings.characterProfiles)) {
         settings.characterProfiles = [];
     }
@@ -141,6 +148,59 @@ function getSettings() {
         settings.markerToken = DEFAULT_MARKER_TOKEN;
     }
     return settings;
+}
+
+function mergeOfficialMossSnippets(settings, { updateExistingNote = false } = {}) {
+    if (!Array.isArray(settings.promptSnippets)) {
+        settings.promptSnippets = [];
+    }
+    const existingById = new Map(settings.promptSnippets.map(item => [item?.id, item]));
+    let added = 0;
+    const toPrepend = [];
+    for (const def of DEFAULT_SNIPPETS) {
+        if (!def?.id) continue;
+        const existing = existingById.get(def.id);
+        if (!existing) {
+            toPrepend.push(cloneData(def));
+            added++;
+        } else if (updateExistingNote && def.origin === 'official_moss' && existing.source === 'builtin') {
+            existing.title = def.title;
+            existing.category = def.category;
+            existing.tags = cloneData(def.tags);
+            existing.origin = def.origin;
+            existing.kind = def.kind;
+            if (def.id === 'snip_demo_note') {
+                existing.prompt = def.prompt;
+            }
+        }
+    }
+    if (toPrepend.length > 0) {
+        settings.promptSnippets.unshift(...toPrepend);
+    }
+    return added;
+}
+
+function upgradeUnmodifiedDefaultPresets(settings) {
+    if (!Array.isArray(settings.promptPresets)) return;
+    const fingerprints = {
+        preset_latent_moss: '严格保持提供的角色外貌、发型瞳色、标志特征与当前穿着服装一致',
+        preset_latent_tags: '开头放质量词与核心 Danbooru 标签',
+        preset_latent_landscape: '改写为一段具象的英文横幅电影感插画/摄影画面描述',
+        preset_passthrough: '将输入内容结合角色外貌与服装信息直接整理为清晰、忠实原意的生图提示词',
+    };
+    const defaultMap = new Map(DEFAULT_PROMPT_PRESETS.map(p => [p.id, p]));
+    for (const preset of settings.promptPresets) {
+        const fp = fingerprints[preset?.id];
+        const nextDef = defaultMap.get(preset?.id);
+        if (!fp || !nextDef) continue;
+        if (String(preset.systemPrompt || '').includes(fp)) {
+            preset.name = nextDef.name;
+            preset.systemPrompt = nextDef.systemPrompt;
+            if (preset.id === 'preset_latent_tags' && String(preset.prefix || '').trim() === 'best quality, highres, masterpiece,') {
+                preset.prefix = nextDef.prefix;
+            }
+        }
+    }
 }
 
 function saveSettings() {
@@ -899,6 +959,8 @@ function renderSettingsPanels() {
     document.getElementById('cig_papi_standalone_block')?.classList.toggle('hidden', papi.mode !== PROMPT_API_MODES.STANDALONE);
     document.getElementById('cig_llm_use_ctx').checked = Boolean(s.llmUseChatContext);
     document.getElementById('cig_llm_ctx_count').value = s.llmContextMessages ?? 4;
+    const useLibEl = document.getElementById('cig_llm_use_library');
+    if (useLibEl) useLibEl.checked = s.autoIncludePromptLibrary !== false;
 
     // General
     document.getElementById('cig_fab_opacity').value = String(s.floatingBallOpacity ?? 0.92);
@@ -1479,6 +1541,9 @@ async function processMessageMarkers(messageIndex, opts = {}) {
                 sourceText: sceneText,
                 markerNote: target.note,
                 characterContextText: charContext,
+                promptSnippets: s.promptSnippets,
+                autoIncludePromptLibrary: s.autoIncludePromptLibrary !== false,
+                presetCategory: preset.category || '',
                 systemPrompt: preset.systemPrompt,
                 useChatContext: s.llmUseChatContext,
                 contextMessages: s.llmContextMessages,
@@ -1845,6 +1910,9 @@ function bindPanelEvents() {
                 promptApi: s.promptApi,
                 sourceText: document.getElementById('cig_st_prompt').value,
                 characterContextText: charContext,
+                promptSnippets: s.promptSnippets,
+                autoIncludePromptLibrary: s.autoIncludePromptLibrary !== false,
+                presetCategory: preset.category || '',
                 systemPrompt: preset.systemPrompt,
                 useChatContext: s.llmUseChatContext,
                 contextMessages: s.llmContextMessages,
@@ -2322,6 +2390,14 @@ function bindPanelEvents() {
     document.getElementById('cig_snippet_export_btn').addEventListener('click', () => {
         downloadTextFile('cig-snippets.json', JSON.stringify({ promptSnippets: getSettings().promptSnippets }, null, 2));
     });
+    document.getElementById('cig_snippet_restore_moss_btn')?.addEventListener('click', () => {
+        const s = getSettings();
+        const added = mergeOfficialMossSnippets(s, { updateExistingNote: true });
+        s.mossLibraryVersion = MOSS_LIBRARY_VERSION;
+        saveSettings();
+        renderSnippetList();
+        notify('success', added > 0 ? `已补全 ${added} 条官方 MOSS 提示词库条目` : '官方 MOSS 提示词库已是完整状态');
+    });
     document.getElementById('cig_snippet_clear_btn').addEventListener('click', async () => {
         if (!(await askConfirm('清空导入片段', '确定删除所有外部导入的片段吗？（保留示例片段）'))) return;
         const s = getSettings();
@@ -2471,6 +2547,7 @@ function bindPanelEvents() {
     bindSetting('cig_max_per_msg', 'maxImagesPerMessage', v => Math.max(1, Math.min(5, Number(v) || 2)));
     bindSetting('cig_insert_mode', 'insertMode');
     bindSetting('cig_llm_use_ctx', 'llmUseChatContext', Boolean);
+    bindSetting('cig_llm_use_library', 'autoIncludePromptLibrary', Boolean);
     bindSetting('cig_llm_ctx_count', 'llmContextMessages', v => Math.max(0, Math.min(20, Number(v) || 0)));
     bindSetting('cig_save_to_server', 'saveToServer', Boolean);
     bindSetting('cig_max_history', 'maxHistory', v => Math.max(5, Math.min(200, Number(v) || 40)));

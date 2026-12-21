@@ -2,14 +2,14 @@
 
 适用于 **SillyTavern（酒馆）** 的第三方 UI 扩展插件，零构建依赖（原生 ES Module）。**仅保留可拖拽悬浮窗图标作为唯一入口**，实现自动配图闭环与**识图词 API 自动建档/维护角色外貌与穿搭**。
 
-**v1.4.0 当前专注兼容 `https://latent.moe/api/novelai`**（NovelAI 兼容协议，底层为 MOSS-Image，原生支持跨域直连与 ZIP 自动解包）。
+**v1.4.1 当前专注兼容 `https://latent.moe/api/novelai`**（NovelAI 兼容协议，底层为 MOSS-Image，原生支持跨域直连与 ZIP 自动解包），内置来自 [OpenMOSS/MOSS-Image](https://github.com/OpenMOSS/MOSS-Image) 官方仓库（`USERGUIDE.md`、`SKILL.md` 及 `assets/images/`）的提示词规范、词库与示例供识图词 API 优先参考复用。
 
 ## 核心工作流
 
 1. **自动建档角色外貌与穿搭**：打开单人角色卡时，插件的「识图词 API」会自动提取并建立角色的基础外貌、外观特征与初始穿搭；对话中遇到生图标记或换装/外貌描写时，会自动更新档案并在明显换装时新增一套穿搭（保留旧穿搭便于随时切换）。
 2. **注入提示词到主 AI**：自动通过 `setExtensionPrompt` 提示主 AI 在正文画面感强的位置输出独特标记 `[[CIG_IMAGE]]`（可选附带简短焦点提示，如 `[[CIG_IMAGE: 雨夜便利店门口回头看]]`）。
 3. **检测标记并截取相关正文**：回复完成后插件自动扫描标记（支持单条回复多处标记，也可在「工作台」点击 **扫描最新回复** 手动触发）。
-4. **插件独立 API 识别生成提示词**：默认使用插件单独配置的 OpenAI 兼容 Chat API（`/v1/chat/completions`，不干扰主对话连接），也可切换为复用酒馆主 LLM。
+4. **插件独立 API 识别生成提示词（结合官方 MOSS 词库）**：默认使用插件单独配置的 OpenAI 兼容 Chat API（`/v1/chat/completions`，不干扰主对话连接），也可切换为复用酒馆主 LLM。调用时自动注入官方 MOSS-Image 核心规范/词库与最匹配场景的示例；预设规则要求先明确角色性别、人数与英文角色名，判断是否为同人角色（同人必须附带英文作品名并尽可能还原原作外貌与身形），再还原标记附近正文场景，优先使用提示词库（库无则自写），严格控制在 `2000` 字符以内。
 5. **调用 Latent.moe 生图并原地插入正文**：请求 `https://latent.moe/api/novelai/ai/generate-image`，纯前端零依赖解压 ZIP 中的 `image_0.png`，自动上传 base64 到酒馆服务器持久化（`/api/files/upload`），并将原本的 `[[CIG_IMAGE]]` 标记**原地替换**为 Markdown 图片（或 HTML / 原生媒体附件）。
 
 ## Latent.moe 配置说明
