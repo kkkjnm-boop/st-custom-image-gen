@@ -1,16 +1,15 @@
 # 自定义生图 API 助手 (Custom Image Gen)
 
-适用于 **SillyTavern（酒馆）** 的第三方 UI 扩展插件，零构建依赖（原生 ES Module）。**仅保留可拖拽悬浮窗图标作为唯一入口**，实现自动配图闭环与**Tag生成 API 自动建档/维护角色外貌与穿搭**。
+适用于 **SillyTavern（酒馆）** 的第三方 UI 扩展插件，零构建依赖（原生 ES Module）。**仅保留可拖拽悬浮窗图标作为唯一入口**，实现主 AI 原地插标 → Tag生成AI 结合全量启用词库写词 → 画师串前置 → 原地生图替换（含生图中美化占位与点击全屏查看）完整闭环。
 
-**v1.6.7 当前专注兼容 `https://latent.moe/api/novelai`**（NovelAI 兼容协议，底层为 MOSS-Image，原生支持跨域直连与 ZIP 自动解包），内置 [OpenMOSS/MOSS-Image](https://github.com/OpenMOSS/MOSS-Image) 官方提示词规范/词库/示例以及 **190+ 热门动漫、二游、Galgame、主机游戏、国漫与 VTuber 作品/角色 Danbooru Tag 词库**；提供独立「提示词库」与「画师串」管理页、单一精修「Tag生成AI 写作规范预设」、Tag生成 API 一键拉取模型列表与四层必达主 AI 标记注入。
+**v1.7.0 当前专注兼容 `https://latent.moe/api/novelai`**（NovelAI 兼容协议，底层为 MOSS-Image，原生支持跨域直连与 ZIP 自动解包），内置 [OpenMOSS/MOSS-Image](https://github.com/OpenMOSS/MOSS-Image) 官方提示词规范/词库/示例以及 **190+ 热门动漫、二游、Galgame、主机游戏、国漫与 VTuber 作品/角色 Danbooru Tag 词库**；提供独立「提示词库」与「画师串」管理页、单一精修「Tag生成AI 6 步思维链预设」、Tag生成 API 一键拉取模型列表与四层必达主 AI 标记注入。
 
 ## 核心工作流
 
-1. **按需维护角色外貌与穿搭（无标记不发请求）**：仅当主 AI 回复中真正检测到生图标记 `[[CIG_IMAGE]]` 时（或你在「角色」页手动点击提取按钮时），才会调用「Tag生成 API」建档/更新角色外貌与穿搭；**未扫到生图标记时绝不发起任何 API 请求**。
-2. **四层必达注入提示词到主 AI**：通过 `generate_interceptor`、`setExtensionPrompt`、`CHAT_COMPLETION_PROMPT_READY` 与最终发包前的 `CHAT_COMPLETION_SETTINGS_READY` 四层兜底去重注入，即使在 `TRANS-AM` 等自定义 Prompt Manager / 工具调用预设下，也确保主 AI 收到输出 `[[CIG_IMAGE]]` 的指令。
-3. **检测标记并截取相关正文**：回复完成后插件自动扫描标记（支持单条回复多处标记，也可在「工作台」点击 **扫描最新回复** 手动触发）。
-4. **单一精修Tag生成AI 预设 + 自由启用的官方/动漫词库**：预设专注规定「Tag生成AI 如何分析正文并撰写生图提示词」（6 步思维链规范，不强加画风），强制要求先明确人数/性别、同人角色名与作品名**必须使用标准英文 Danbooru Tag 形式**（禁用自然语言）并还原原作外貌身形、明确视角/机位与人物姿势手部视线神态，再还原标记附近正文场景；Tag生成 API 仅注入**已启用**的官方 MOSS 词库与命中的动漫角色 Tag 表（库无则自写），严格控制在 `2000` 字符以内。
-5. **独立画师串页前置与生图回插**：画风与画师标签统一在独立的「画师串」页面或「工作台」随时新增、修改、保存、切换并启用；启用后自动前置拼接到发给生图 API 的提示词最前面。请求 `https://latent.moe/api/novelai/ai/generate-image`，纯前端零依赖解压 ZIP 并持久化到酒馆服务器，将 `[[CIG_IMAGE]]` 标记原地替换为图片。
+1. **四层必达注入提示词到主 AI**：通过 `generate_interceptor`、`setExtensionPrompt`、`CHAT_COMPLETION_PROMPT_READY` 与最终发包前的 `CHAT_COMPLETION_SETTINGS_READY` 四层兜底去重注入，确保主 AI 在画面感强的段落正下方原地输出 `[[CIG_IMAGE]]` 标记（未扫到生图标记时绝不发起任何 API 请求）。
+2. **原地生图中美化占位**：检测到标记后，先在标记原位替换为简洁美观的「正在生成配图…」加载卡片。
+3. **单一精修 Tag生成AI 预设 + 全量启用词库**：默认采用 6 步思维链规范（女性主体/空镜优先回避纯男画面、强制英文 Danbooru 同人 Tag、全身核心部位与视角姿态完整锁定、不强加画风），全量发送「提示词库」中已启用的词条，严格控制在 `2000` 字符以内。
+4. **独立画师串页前置 + 原地替换与点击全屏**：画风与画师标签统一在独立的「画师串」页面或「工作台」管理；启用后自动前置拼接到生图提示词最前面。成图后原地替换加载占位，点击任意正文插图即可全屏查看。
 
 ## Latent.moe 配置说明
 

@@ -16,7 +16,7 @@
         <div class="cig-win-title">
             <span class="cig-logo-dot"><i class="fa-solid fa-paintbrush"></i></span>
             <span>生图助手</span>
-            <span class="cig-ver-pill">v1.6.7</span>
+            <span class="cig-ver-pill">v1.7.0</span>
             <span id="cig_win_status_pill" class="cig-status-pill hidden"></span>
         </div>
         <div class="cig-win-controls">
@@ -32,7 +32,7 @@
         </div>
     </header>
 
-    <!-- 顶部主导航（7 专属功能页） -->
+    <!-- 顶部主导航（6 专属功能页） -->
     <nav class="cig-tabs" role="tablist">
         <button type="button" class="cig-tab active" data-tab="studio">
             <i class="fa-solid fa-wand-magic-sparkles"></i><span>工作台</span>
@@ -45,9 +45,6 @@
         </button>
         <button type="button" class="cig-tab" data-tab="artists">
             <i class="fa-solid fa-palette"></i><span>画师串</span>
-        </button>
-        <button type="button" class="cig-tab" data-tab="characters">
-            <i class="fa-solid fa-user-astronaut"></i><span>角色</span>
         </button>
         <button type="button" class="cig-tab" data-tab="gallery">
             <i class="fa-solid fa-images"></i><span>画廊</span>
@@ -64,7 +61,7 @@
             <div class="cig-flow-banner">
                 <div class="cig-flow-text">
                     <i class="fa-solid fa-bolt"></i>
-                    <span>自动流程：主 AI 输出 <code id="cig_st_marker_hint">[[CIG_IMAGE]]</code> → Tag生成AI（结合启用词库与角色档案）→ 画师串前置 → 生图插入</span>
+                    <span>自动流程：主 AI 原地输出 <code id="cig_st_marker_hint">[[CIG_IMAGE]]</code> → Tag生成AI（全量启用词库）→ 画师串前置 → 原地生图替换</span>
                 </div>
                 <button id="cig_st_scan_btn" type="button" class="menu_button cig-btn-sm cig-btn-accent" title="立即扫描最新 AI 回复中的生图标记并执行生图插入">
                     <i class="fa-solid fa-radar"></i> 扫描最新回复
@@ -97,14 +94,6 @@
 
             <div class="cig-card cig-compact-box">
                 <div class="cig-row cig-row-between cig-row-wrap">
-                    <span class="cig-mini-label"><i class="fa-solid fa-user-check"></i> 附加角色外貌/服装档案</span>
-                    <button id="cig_st_goto_chars" type="button" class="cig-link-btn">管理角色档案 →</button>
-                </div>
-                <div id="cig_st_char_chips" class="cig-chip-group"></div>
-            </div>
-
-            <div class="cig-card cig-compact-box">
-                <div class="cig-row cig-row-between cig-row-wrap">
                     <div class="cig-row cig-row-wrap" style="gap:8px;">
                         <label class="cig-switch-label" for="cig_st_use_library">
                             <input id="cig_st_use_library" type="checkbox" class="cig-switch-input" checked />
@@ -114,7 +103,7 @@
                         <span id="cig_st_lib_badge" class="cig-count-pill">已启 0 条</span>
                         <button id="cig_st_goto_library" type="button" class="cig-link-btn">管理词库 →</button>
                     </div>
-                    <button id="cig_st_llm_btn" type="button" class="menu_button cig-btn-sm cig-btn-accent" title="用「Tag生成 API」识别当前正文、启用词库与角色档案，生成英文生图提示词">
+                    <button id="cig_st_llm_btn" type="button" class="menu_button cig-btn-sm cig-btn-accent" title="用「Tag生成 API」识别当前正文与启用词库，生成英文生图提示词">
                         <i class="fa-solid fa-sparkles"></i> 识文生词
                     </button>
                 </div>
@@ -178,118 +167,7 @@
             </div>
         </div>
 
-        <!-- ==================== Tab 2: 角色外貌/外观/衣服 ==================== -->
-        <div class="cig-tab-panel" data-panel="characters">
-            <div class="cig-row cig-row-wrap">
-                <select id="cig_char_select" class="text_pole flex1"></select>
-                <button id="cig_char_add" type="button" class="menu_button menu_button_icon" title="新建角色档案">
-                    <i class="fa-solid fa-plus"></i>
-                </button>
-                <button id="cig_char_dup" type="button" class="menu_button menu_button_icon" title="复制当前档案">
-                    <i class="fa-solid fa-copy"></i>
-                </button>
-                <button id="cig_char_del" type="button" class="menu_button menu_button_icon" title="删除当前档案">
-                    <i class="fa-solid fa-trash"></i>
-                </button>
-            </div>
-
-            <div class="cig-subbox cig-compact-box">
-                <label class="checkbox_label" for="cig_char_auto_maintain">
-                    <input id="cig_char_auto_maintain" type="checkbox" />
-                    <span>扫到生图标记时，由「Tag生成 API」自动建档/更新外貌与穿搭（未扫到标记绝不发请求）</span>
-                </label>
-                <label class="checkbox_label" for="cig_char_auto_every">
-                    <input id="cig_char_auto_every" type="checkbox" />
-                    <span>每次扫到生图标记都强制刷新角色穿搭（关闭时仅在首次建档或检测到换装描写时更新）</span>
-                </label>
-                <div id="cig_char_auto_status" class="cig-hint">自动建档已就绪（仅在检测到生图标记时按需触发）</div>
-            </div>
-
-            <div class="cig-row cig-row-wrap">
-                <button id="cig_char_from_card_btn" type="button" class="menu_button cig-btn-sm" title="读取当前酒馆角色卡，并用插件提示词 API 提炼外貌/外观/衣服">
-                    <i class="fa-solid fa-id-card"></i> 从当前角色卡提取
-                </button>
-                <button id="cig_char_from_chat_btn" type="button" class="menu_button cig-btn-sm" title="用插件提示词 API 阅读近期正文，自动更新此角色的外貌与当前穿搭">
-                    <i class="fa-solid fa-wand-magic-sparkles"></i> 从近期正文更新穿搭/外观
-                </button>
-                <button id="cig_char_export_btn" type="button" class="menu_button cig-btn-sm" title="导出全部角色档案 JSON">
-                    <i class="fa-solid fa-download"></i> 导出
-                </button>
-                <button id="cig_char_import_btn" type="button" class="menu_button cig-btn-sm" title="导入角色档案 JSON">
-                    <i class="fa-solid fa-upload"></i> 导入
-                </button>
-                <input id="cig_char_import_file" type="file" accept=".json" class="hidden" />
-            </div>
-
-            <div id="cig_char_empty" class="cig-empty-card hidden">
-                <i class="fa-solid fa-user-plus"></i>
-                <div>还没有角色档案。配置「Tag生成 API」后，打开角色卡将<b>自动建档</b>；也可点击上方 <b>「从当前角色卡提取」</b> 或 <b>+</b> 手动微调。</div>
-            </div>
-
-            <div id="cig_char_editor" class="cig-char-editor">
-                <label class="checkbox_label" for="cig_char_enabled">
-                    <input id="cig_char_enabled" type="checkbox" />
-                    <span>自动生图时识别正文中的角色名/别名，自动注入此档案</span>
-                </label>
-
-                <div class="cig-grid-2">
-                    <label class="cig-field">
-                        <span>角色名</span>
-                        <input id="cig_char_name" type="text" class="text_pole" placeholder="例如：林晚晴" />
-                    </label>
-                    <label class="cig-field">
-                        <span>别名 / 称呼（逗号分隔，用于匹配正文）</span>
-                        <input id="cig_char_aliases" type="text" class="text_pole" placeholder="例如：晚晴, 小晚" />
-                    </label>
-                </div>
-
-                <label class="cig-field">
-                    <span>基础外貌（相对固定：年龄/性别/身高体型/脸型/肤色）</span>
-                    <textarea id="cig_char_appearance" class="text_pole textarea_compact" rows="2" placeholder="例如：20岁东亚女性，清冷鹅蛋脸，皮肤白皙，身高约165cm，身材纤细匀称"></textarea>
-                </label>
-
-                <label class="cig-field">
-                    <span>外观特征（相对固定：发型发色/瞳色/痣疤/耳饰/气质）</span>
-                    <textarea id="cig_char_features" class="text_pole textarea_compact" rows="2" placeholder="例如：及腰乌黑直长发，空气刘海，琥珀色眼眸，左眼角一颗浅泪痣，银色细耳钉"></textarea>
-                </label>
-
-                <!-- 多套服装 / 当前穿搭管理 -->
-                <div class="cig-subbox">
-                    <div class="cig-row cig-row-between cig-row-wrap">
-                        <span class="cig-subbox-title" style="margin:0;"><i class="fa-solid fa-shirt"></i> 当前衣服 / 多套穿搭切换</span>
-                        <div class="cig-row">
-                            <button id="cig_outfit_add" type="button" class="menu_button cig-btn-sm" title="新增一套服装">
-                                <i class="fa-solid fa-plus"></i> 新穿搭
-                            </button>
-                            <button id="cig_outfit_rename" type="button" class="menu_button cig-btn-sm" title="重命名当前穿搭">
-                                <i class="fa-solid fa-pen"></i>
-                            </button>
-                            <button id="cig_outfit_del" type="button" class="menu_button cig-btn-sm" title="删除当前穿搭">
-                                <i class="fa-solid fa-trash"></i>
-                            </button>
-                        </div>
-                    </div>
-                    <select id="cig_outfit_select" class="text_pole"></select>
-                    <label class="cig-field">
-                        <span>当前选中穿搭描述（生图时自动引用）</span>
-                        <textarea id="cig_outfit_desc" class="text_pole textarea_compact" rows="3" placeholder="例如：白色针织高领毛衣，浅卡其百褶长裙，棕色系带短靴，米白色帆布托特包"></textarea>
-                    </label>
-                </div>
-
-                <div class="cig-grid-2">
-                    <label class="cig-field">
-                        <span>角色专属负面约束（可选）</span>
-                        <input id="cig_char_neg" type="text" class="text_pole" placeholder="例如：short hair, glasses, blonde hair" />
-                    </label>
-                    <label class="cig-field">
-                        <span>补充备注 / 画风参考（可选）</span>
-                        <input id="cig_char_notes" type="text" class="text_pole" placeholder="例如：偏向日系清透胶片质感" />
-                    </label>
-                </div>
-            </div>
-        </div>
-
-        <!-- ==================== Tab 3: 画廊 ==================== -->
+        <!-- ==================== Tab 5: 画廊 ==================== -->
         <div class="cig-tab-panel" data-panel="gallery">
             <div class="cig-row cig-row-between cig-row-wrap">
                 <input id="cig_gal_search" type="text" class="text_pole flex1" placeholder="搜索提示词、预设或 API 名称..." />
@@ -570,11 +448,7 @@
                 </label>
                 <label class="checkbox_label" for="cig_auto_detect">
                     <input id="cig_auto_detect" type="checkbox" checked />
-                    <span>检测到标记后自动调用插件 API 生图并插入正文原位置</span>
-                </label>
-                <label class="checkbox_label" for="cig_auto_include_chars">
-                    <input id="cig_auto_include_chars" type="checkbox" checked />
-                    <span>自动识别并注入匹配角色的外貌 / 外观 / 衣服档案</span>
+                    <span>检测到标记后自动调用插件 API 生图并原地替换标记位置</span>
                 </label>
 
                 <div class="cig-grid-2">
@@ -608,15 +482,7 @@
                     </label>
                 </div>
 
-                <label class="cig-field">
-                    <span>图片插入正文方式</span>
-                    <select id="cig_insert_mode" class="text_pole">
-                        <option value="inline_markdown">原地替换标记为 Markdown 图片（推荐，最稳且位置精准）</option>
-                        <option value="inline_html">原地替换标记为 HTML 图片标签</option>
-                        <option value="media">移除标记并附加为酒馆原生媒体附件 (ST 1.14+)</option>
-                        <option value="gallery_only">移除标记并仅保存在画廊中</option>
-                    </select>
-                </label>
+                <span class="cig-hint"><i class="fa-solid fa-image"></i> 插图方式：固定<b>原地替换到原标记位置</b>（生图期间原位显示美化加载提示，成图后点击图片可全屏查看）。</span>
 
                 <div class="cig-row cig-row-between cig-row-wrap">
                     <span class="cig-hint">支持主 AI 附带简短焦点提示，如 <code>[[CIG_IMAGE: 雨夜回头]]</code></span>

@@ -24,7 +24,6 @@ import {
     extractContextAroundMarker,
     findImageMarkers,
     injectMarkerIntoChatMessages,
-    isPositionInsideXmlTag,
     normalizeInjectDepth,
     parseExternalPromptInput,
     parseSize,
@@ -32,21 +31,11 @@ import {
     replaceMarkerRange,
 } from './modules/parsers.js';
 import {
-    applyExtractedCharacterUpdate,
-    collectCharacterNegativeHints,
-    createCharacterProfile,
-    formatCharacterProfilesForLLM,
-    getActiveOutfitText,
-    looksLikeAppearanceUpdate,
-    matchCharacterProfiles,
-} from './modules/characters.js';
-import {
     buildFinalPrompt,
     callPromptLLM,
     computePromptLibraryTokenStats,
     enhancePromptWithLLM,
     estimateTokenCount,
-    extractCharacterProfileWithLLM,
     fetchPromptModels,
     generateImage,
     normalizeLatentDimensions,
@@ -54,7 +43,7 @@ import {
 } from './modules/api.js';
 
 const INJECT_PROMPT_KEY = 'cig_auto_tag_inject';
-const EXT_VERSION = '1.6.7';
+const EXT_VERSION = '1.7.0';
 const FAB_ICON_SVG = `<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18.37 2.63 14 7l-1.59-1.59a2 2 0 0 0-2.82 0L8 7l9 9 1.59-1.59a2 2 0 0 0 0-2.82L17 10l4.37-4.37a2.12 2.12 0 1 0-3-3Z"/><path d="M9 8c-2 3-4 3.5-7 4l8 10c2-1 6-5 6-7"/><path d="M14.5 17.5 4.5 15"/></svg>`;
 
 let initialized = false;
@@ -62,12 +51,8 @@ let lastParsedImport = null;
 let activeAbortController = null;
 let isGenerating = false;
 let unseenCount = 0;
-let activeCharacterId = '';
-let selectedStudioCharIds = new Set();
-let lastCharAutoStatus = '';
+let inlineLightboxListenerBound = false;
 const processingMessages = new Set();
-const updatingCharMessages = new Set();
-const autoExtractingCards = new Set();
 
 function getCtx() {
     return globalThis.SillyTavern?.getContext?.() || null;
@@ -353,24 +338,52 @@ function downloadImage(url, filename = `img_${Date.now()}.png`) {
 }
 
 async function openImageLightbox(url, caption = '') {
-    const ctx = getCtx();
-    const html = `
-        <div style="text-align:center;display:flex;flex-direction:column;gap:8px;align-items:center;">
-            <img src="${escapeHtml(url)}" style="max-width:100%;max-height:76vh;border-radius:6px;object-fit:contain;" />
-            ${caption ? `<div style="font-size:0.85em;opacity:0.85;max-height:100px;overflow-y:auto;text-align:left;width:100%;">${escapeHtml(caption)}</div>` : ''}
-        </div>
-    `;
-    if (ctx?.Popup) {
-        const popup = new ctx.Popup(html, ctx.POPUP_TYPE.TEXT, '', {
-            wide: true,
-            large: true,
-            okButton: '关闭',
-            allowVerticalScrolling: true,
+    if (!url) return;
+    let overlay = document.getElementById('cig_lightbox');
+    if (!overlay) {
+        overlay = document.createElement('div');
+        overlay.id = 'cig_lightbox';
+        overlay.className = 'cig-lightbox hidden';
+        overlay.innerHTML = `
+            <button id="cig_lightbox_close" type="button" class="cig-lightbox-close" title="关闭 (ESC)">
+                <i class="fa-solid fa-xmark"></i>
+            </button>
+            <img id="cig_lightbox_img" class="cig-lightbox-img" alt="" />
+            <div id="cig_lightbox_cap" class="cig-lightbox-cap"></div>
+        `;
+        document.body.appendChild(overlay);
+        const close = () => overlay.classList.add('hidden');
+        overlay.addEventListener('click', e => {
+            if (e.target === overlay || e.target.closest('#cig_lightbox_close') || e.target.id === 'cig_lightbox_img') {
+                close();
+            }
         });
-        await popup.show();
-    } else {
-        window.open(url, '_blank', 'noopener,noreferrer');
+        document.addEventListener('keydown', e => {
+            if (e.key === 'Escape' && !overlay.classList.contains('hidden')) close();
+        });
     }
+    const imgEl = document.getElementById('cig_lightbox_img');
+    const capEl = document.getElementById('cig_lightbox_cap');
+    if (imgEl) imgEl.src = url;
+    if (capEl) {
+        capEl.textContent = caption || '';
+        capEl.classList.toggle('hidden', !caption);
+    }
+    overlay.classList.remove('hidden');
+}
+
+function ensureInlineLightboxListener() {
+    if (inlineLightboxListenerBound) return;
+    inlineLightboxListenerBound = true;
+    document.addEventListener('click', e => {
+        const img = e.target?.closest?.('img.cig-inline-img');
+        if (!img) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const src = img.getAttribute('src') || img.src;
+        const alt = img.getAttribute('alt') || '';
+        openImageLightbox(src, alt);
+    });
 }
 
 async function askInput(title, message, defaultValue = '') {
@@ -405,12 +418,16 @@ function pushHistory(entry) {
     renderGallery();
 }
 
+function syncMessageSwipe(message) {
+    if (Array.isArray(message?.swipes) && typeof message.swipe_id === 'number' && message.swipe_id >= 0 && message.swipe_id < message.swipes.length) {
+        message.swipes[message.swipe_id] = message.mes;
+    }
+}
+
 /**
- * Append or insert a generated image into a message (used by Studio/Gallery manual insert).
+ * Append a generated image inline into a message (used by Studio/Gallery manual insert).
  */
 async function attachImageToMessage(messageIndex, imageUrl, caption = '') {
-    const s = getSettings();
-    if (s.insertMode === INSERT_MODES.GALLERY_ONLY) return false;
     const ctx = getCtx();
     if (!ctx?.chat || !Array.isArray(ctx.chat) || ctx.chat.length === 0) {
         notify('warning', '当前没有可插入的聊天记录，已保存在历史画廊中');
@@ -424,41 +441,11 @@ async function attachImageToMessage(messageIndex, imageUrl, caption = '') {
     if (!message) return false;
 
     const cleanCaption = String(caption || 'Generated Image').replace(/[\[\]\r\n]+/g, ' ').slice(0, 120);
-
-    if (s.insertMode === INSERT_MODES.MEDIA) {
-        attachMediaEntry(message, imageUrl, cleanCaption);
-        ctx.updateMessageBlock?.(idx, message, { rerenderMessage: true });
-    } else if (s.insertMode === INSERT_MODES.INLINE_HTML) {
-        message.mes = `${message.mes || ''}\n\n<img class="cig-inline-img" src="${escapeHtml(imageUrl)}" alt="${escapeHtml(cleanCaption)}" />`;
-        ctx.updateMessageBlock?.(idx, message);
-    } else {
-        message.mes = `${message.mes || ''}\n\n![${cleanCaption}](${imageUrl})`;
-        ctx.updateMessageBlock?.(idx, message);
-    }
-
+    message.mes = `${message.mes || ''}\n\n<img class="cig-inline-img" src="${escapeHtml(imageUrl)}" alt="${escapeHtml(cleanCaption)}" title="点击全屏查看" />`;
+    syncMessageSwipe(message);
+    ctx.updateMessageBlock?.(idx, message, { rerenderMessage: true });
     await ctx.saveChat?.();
     return true;
-}
-
-function attachMediaEntry(message, imageUrl, caption) {
-    if (!message.extra || typeof message.extra !== 'object') {
-        message.extra = {};
-    }
-    if (!Array.isArray(message.extra.media)) {
-        message.extra.media = [];
-    }
-    message.extra.media.push({
-        url: imageUrl,
-        type: 'image',
-        title: caption,
-        source: 'custom_image_gen',
-    });
-    if (typeof message.extra.media_index !== 'number') {
-        message.extra.media_index = message.extra.media.length - 1;
-    }
-    if (typeof message.extra.media_display !== 'string') {
-        message.extra.media_display = 'gallery';
-    }
 }
 
 function getActiveMarkerInjectionConfig() {
@@ -699,7 +686,7 @@ function switchTab(tabName) {
     const win = document.getElementById('cig_window');
     if (!win) return;
     const mapped = tabName === 'import' ? 'library' : tabName;
-    const valid = new Set(['studio', 'library', 'presets', 'characters', 'gallery', 'settings']);
+    const valid = new Set(['studio', 'library', 'presets', 'artists', 'gallery', 'settings']);
     const target = valid.has(mapped) ? mapped : 'studio';
 
     win.querySelectorAll('.cig-tab').forEach(btn => {
@@ -714,27 +701,10 @@ function switchTab(tabName) {
     saveSettings();
 
     if (target === 'gallery') renderGallery();
-    if (target === 'characters') renderCharactersPanel();
     if (target === 'library') renderSnippetList();
     if (target === 'presets') renderPresetPanel();
-    if (target === 'studio') {
-        syncStudioDropdowns();
-        renderStudioCharChips();
-    }
-}
-
-function switchPresetSubTab(subName) {
-    const win = document.getElementById('cig_window');
-    if (!win) return;
-    const valid = new Set(['preset_editor', 'artist_strings']);
-    const target = valid.has(subName) ? subName : 'preset_editor';
-
-    win.querySelectorAll('.cig-preset-subtab').forEach(btn => {
-        btn.classList.toggle('active', btn.dataset.presetSubtab === target);
-    });
-    win.querySelectorAll('.cig-preset-subpanel').forEach(panel => {
-        panel.classList.toggle('active', panel.dataset.presetSubpanel === target);
-    });
+    if (target === 'artists') renderArtistStringPanel();
+    if (target === 'studio') syncStudioDropdowns();
 }
 
 function switchSettingsSubTab(subName) {
@@ -884,163 +854,6 @@ function syncStudioDropdowns() {
     }
 }
 
-function renderStudioCharChips() {
-    const s = getSettings();
-    const wrap = document.getElementById('cig_st_char_chips');
-    if (!wrap) return;
-
-    if (!s.characterProfiles.length) {
-        wrap.innerHTML = `<span class="cig-hint">尚未记录角色档案，可点击右侧「管理角色档案」新建或从角色卡提取。</span>`;
-        return;
-    }
-
-    // Drop stale selections
-    const validIds = new Set(s.characterProfiles.map(c => c.id));
-    for (const id of [...selectedStudioCharIds]) {
-        if (!validIds.has(id)) selectedStudioCharIds.delete(id);
-    }
-
-    wrap.innerHTML = s.characterProfiles
-        .map(c => {
-            const active = selectedStudioCharIds.has(c.id);
-            const outfit = getActiveOutfitText(c);
-            const label = c.name || '未命名';
-            return `<button type="button" class="cig-chip ${active ? 'active' : ''}" data-char-chip="${escapeHtml(c.id)}" title="${escapeHtml(outfit ? `当前穿搭：${outfit}` : '点击选中/取消附加')}">
-                <i class="fa-solid ${active ? 'fa-check' : 'fa-user'}"></i> ${escapeHtml(label)}
-            </button>`;
-        })
-        .join('');
-}
-
-function applyPresetDefaultsToStudio(preset) {
-    if (!preset) return;
-    document.getElementById('cig_st_neg').value = preset.negativePrompt || '';
-    document.getElementById('cig_st_affix').checked = !preset.rawMode;
-    if (preset.recommendedSize) {
-        const sz = parseSize(preset.recommendedSize);
-        document.getElementById('cig_st_w').value = sz.width;
-        document.getElementById('cig_st_h').value = sz.height;
-    }
-}
-
-function isPromptApiConfigured(s = getSettings()) {
-    const papi = s?.promptApi || DEFAULT_PROMPT_API;
-    const mode = papi.mode || PROMPT_API_MODES.STANDALONE;
-    if (mode === PROMPT_API_MODES.SILLYTAVERN) {
-        const ctx = getCtx();
-        return Boolean(typeof ctx?.generateRaw === 'function' || typeof ctx?.generateQuietPrompt === 'function');
-    }
-    const baseUrl = String(papi.baseUrl || '').trim();
-    if (!baseUrl) return false;
-    const apiKey = String(papi.apiKey || '').trim();
-    if (apiKey) return true;
-    // Allow keyless local endpoints (Ollama / LM Studio / LocalAI)
-    return /^https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|192\.168\.|10\.)/i.test(baseUrl);
-}
-
-function updateCharAutoStatus(text = '') {
-    if (text) lastCharAutoStatus = text;
-    const el = document.getElementById('cig_char_auto_status');
-    if (!el) return;
-    const s = getSettings();
-    if (!s.autoMaintainCharacterProfiles) {
-        el.textContent = '已暂停自动建档与更新（仍可点击上方按钮手动触发）';
-        return;
-    }
-    if (!isPromptApiConfigured(s)) {
-        el.textContent = '等待配置「设置 → Tag生成 API」（填入 Key 或切换为复用酒馆主 LLM 后自动生效）';
-        return;
-    }
-    el.textContent = lastCharAutoStatus || '自动建档已启用：打开角色卡自动建档，遇到标记或换装自动更新';
-}
-
-function renderCharactersPanel() {
-    const s = getSettings();
-    const sel = document.getElementById('cig_char_select');
-    const emptyEl = document.getElementById('cig_char_empty');
-    const editorEl = document.getElementById('cig_char_editor');
-    if (!sel || !emptyEl || !editorEl) return;
-
-    const autoMaintainEl = document.getElementById('cig_char_auto_maintain');
-    if (autoMaintainEl) autoMaintainEl.checked = Boolean(s.autoMaintainCharacterProfiles);
-    const autoEveryEl = document.getElementById('cig_char_auto_every');
-    if (autoEveryEl) autoEveryEl.checked = Boolean(s.autoUpdateCharOnEveryReply);
-    updateCharAutoStatus();
-
-    if (!s.characterProfiles.length) {
-        sel.innerHTML = `<option value="">（暂无角色档案）</option>`;
-        emptyEl.classList.remove('hidden');
-        editorEl.classList.add('hidden');
-        renderStudioCharChips();
-        return;
-    }
-
-    emptyEl.classList.add('hidden');
-    editorEl.classList.remove('hidden');
-
-    const cur = getActiveCharacter();
-    sel.innerHTML = s.characterProfiles
-        .map(c => `<option value="${escapeHtml(c.id)}">${escapeHtml(c.name)}${c.enabled === false ? ' [停用]' : ''}</option>`)
-        .join('');
-    sel.value = cur.id;
-
-    document.getElementById('cig_char_enabled').checked = cur.enabled !== false;
-    document.getElementById('cig_char_name').value = cur.name || '';
-    document.getElementById('cig_char_aliases').value = cur.aliases || '';
-    document.getElementById('cig_char_appearance').value = cur.appearance || '';
-    document.getElementById('cig_char_features').value = cur.features || '';
-    document.getElementById('cig_char_neg').value = cur.negativeHints || '';
-    document.getElementById('cig_char_notes').value = cur.notes || '';
-
-    renderOutfitsSubpanel(cur);
-    renderStudioCharChips();
-}
-
-function renderOutfitsSubpanel(charProfile) {
-    const sel = document.getElementById('cig_outfit_select');
-    const desc = document.getElementById('cig_outfit_desc');
-    if (!sel || !desc || !charProfile) return;
-
-    if (!Array.isArray(charProfile.outfits)) {
-        charProfile.outfits = [];
-    }
-    if (charProfile.outfits.length === 0) {
-        const initOutfit = {
-            id: makeId('outfit'),
-            name: '日常穿搭',
-            description: charProfile.outfit || '',
-        };
-        charProfile.outfits.push(initOutfit);
-        charProfile.activeOutfitId = initOutfit.id;
-    }
-    if (!charProfile.outfits.some(o => o.id === charProfile.activeOutfitId)) {
-        charProfile.activeOutfitId = charProfile.outfits[0].id;
-    }
-
-    sel.innerHTML = charProfile.outfits
-        .map(o => `<option value="${escapeHtml(o.id)}">${escapeHtml(o.name)}</option>`)
-        .join('');
-    sel.value = charProfile.activeOutfitId;
-
-    const activeOutfit = charProfile.outfits.find(o => o.id === charProfile.activeOutfitId);
-    desc.value = activeOutfit?.description || '';
-    charProfile.outfit = activeOutfit?.description || '';
-}
-
-function syncApiProtocolUI(_type) {
-    document.getElementById('cig_custom_protocol_block')?.classList.add('hidden');
-    document.getElementById('cig_novelai_block')?.classList.remove('hidden');
-
-    const keyLabel = document.getElementById('cig_api_key_label');
-    if (keyLabel) keyLabel.textContent = 'Latent.moe API Key (lat_sk_...)';
-
-    const urlEl = document.getElementById('cig_api_url');
-    if (urlEl) urlEl.placeholder = LATENT_NOVELAI_BASE_URL;
-
-    const modelEl = document.getElementById('cig_api_model');
-    if (modelEl) modelEl.placeholder = 'nai-diffusion-4-5-full';
-}
-
 function renderApiPanel() {
     const s = getSettings();
     const sel = document.getElementById('cig_api_profile_select');
@@ -1144,14 +957,12 @@ function renderSettingsPanels() {
     document.getElementById('cig_enabled').checked = Boolean(s.enabled);
     document.getElementById('cig_inject_prompt').checked = Boolean(s.injectPromptToChat);
     document.getElementById('cig_auto_detect').checked = Boolean(s.autoDetectTag);
-    document.getElementById('cig_auto_include_chars').checked = Boolean(s.autoIncludeCharacterProfiles);
     document.getElementById('cig_marker_token').value = s.markerToken || DEFAULT_MARKER_TOKEN;
     document.getElementById('cig_inject_depth').value = normalizeInjectDepth(s.injectDepth, 0);
     document.getElementById('cig_inject_template').value = s.injectTemplate || DEFAULT_INJECT_TEMPLATE;
     document.getElementById('cig_ctx_before').value = s.contextBeforeChars ?? 700;
     document.getElementById('cig_ctx_after').value = s.contextAfterChars ?? 220;
     document.getElementById('cig_max_per_msg').value = s.maxImagesPerMessage ?? 2;
-    document.getElementById('cig_insert_mode').value = s.insertMode || INSERT_MODES.INLINE_MARKDOWN;
 
     // Standalone Prompt API
     document.getElementById('cig_papi_mode').value = papi.mode || PROMPT_API_MODES.STANDALONE;
@@ -1749,26 +1560,10 @@ async function processMessageMarkers(messageIndex, opts = {}) {
     let generatedCount = 0;
 
     try {
-        // Before crafting image prompts, let the prompt API auto-update/create character profile if relevant
-        if (s.autoMaintainCharacterProfiles && isPromptApiConfigured(s)) {
-            const hasMatchingChar = matchCharacterProfiles(
-                s.characterProfiles,
-                message.mes,
-                getHintNamesFromContext(message),
-            ).length > 0;
-            if (!hasMatchingChar || s.autoUpdateCharOnEveryReply || looksLikeAppearanceUpdate(message.mes)) {
-                updateFloatingIndicators('更新角色档案...');
-                await autoUpdateCharactersFromMessage(messageIndex, message, { reason: 'marker' });
-            }
-        }
-
         for (let i = 0; i < totalToProcess; i++) {
             const currentMarkers = findImageMarkers(message.mes, markerToken);
             if (currentMarkers.length === 0) break;
             const target = currentMarkers[0];
-
-            updateFloatingIndicators(`识标 ${i + 1}/${totalToProcess}...`);
-            notify('info', `检测到标记，正在用插件 API 识别正文并生成提示词 (${i + 1}/${totalToProcess})...`);
 
             const sceneText = extractContextAroundMarker(
                 message.mes,
@@ -1779,101 +1574,91 @@ async function processMessageMarkers(messageIndex, opts = {}) {
                 markerToken,
             );
 
-            let matchedChars = [];
-            let charContext = '';
-            let charNeg = '';
-            if (s.autoIncludeCharacterProfiles && s.characterProfiles.length > 0) {
-                matchedChars = matchCharacterProfiles(
-                    s.characterProfiles,
-                    `${sceneText}\n${target.note || ''}`,
-                    getHintNamesFromContext(message),
-                );
-                charContext = formatCharacterProfilesForLLM(matchedChars);
-                charNeg = collectCharacterNegativeHints(matchedChars);
-            }
-
-            const craftedPrompt = await enhancePromptWithLLM({
-                promptApi: s.promptApi,
-                sourceText: sceneText,
-                markerNote: target.note,
-                characterContextText: charContext,
-                promptSnippets: s.promptSnippets,
-                autoIncludePromptLibrary: s.autoIncludePromptLibrary !== false,
-                presetCategory: preset.category || '',
-                systemPrompt: preset.systemPrompt,
-                useChatContext: s.llmUseChatContext,
-                contextMessages: s.llmContextMessages,
-                messageIndex,
-            });
-
-            const finalPrompt = buildFinalPrompt(craftedPrompt, preset, {
-                ...getActiveArtistStringOptions(),
-            });
-            const finalNeg = [preset.negativePrompt || '', charNeg].filter(Boolean).join(', ');
-
-            updateFloatingIndicators(`生图 ${i + 1}/${totalToProcess}...`);
-            const result = await generateImage({
-                profile,
-                prompt: finalPrompt,
-                negativePrompt: finalNeg,
-                width: sz.width,
-                height: sz.height,
-                n: 1,
-            });
-
-            const savedUrl = await persistImageToServer(result.images[0], s.saveToServer);
-            const cleanAlt = (target.note || finalPrompt).replace(/[\[\]\r\n]+/g, ' ').slice(0, 80);
-
-            // Re-locate target marker safely before replacing in-place
-            const freshMarkers = findImageMarkers(message.mes, markerToken);
-            if (freshMarkers.length > 0) {
-                const m = freshMarkers[0];
-                const insideXml = isPositionInsideXmlTag(message.mes, m.start);
-                if (s.insertMode === INSERT_MODES.INLINE_HTML || (s.insertMode !== INSERT_MODES.MEDIA && s.insertMode !== INSERT_MODES.GALLERY_ONLY && insideXml)) {
-                    message.mes = replaceMarkerRange(
-                        message.mes,
-                        m.start,
-                        m.end,
-                        `\n\n<img class="cig-inline-img" src="${escapeHtml(savedUrl)}" alt="${escapeHtml(cleanAlt)}" />\n\n`,
-                    );
-                } else if (s.insertMode === INSERT_MODES.MEDIA) {
-                    message.mes = replaceMarkerRange(message.mes, m.start, m.end, '').replace(/\n{3,}/g, '\n\n').trim();
-                    attachMediaEntry(message, savedUrl, cleanAlt);
-                } else if (s.insertMode === INSERT_MODES.GALLERY_ONLY) {
-                    message.mes = replaceMarkerRange(message.mes, m.start, m.end, '').replace(/\n{3,}/g, '\n\n').trim();
-                } else {
-                    // default: inline_markdown right where the marker stood!
-                    message.mes = replaceMarkerRange(message.mes, m.start, m.end, `\n\n![${cleanAlt}](${savedUrl})\n\n`);
-                }
-
-                // Keep active swipe in sync so SillyTavern never reverts or loses in-place replacement on rerender
-                if (Array.isArray(message.swipes) && typeof message.swipe_id === 'number' && message.swipe_id >= 0 && message.swipe_id < message.swipes.length) {
-                    message.swipes[message.swipe_id] = message.mes;
-                }
-            }
-
-            pushHistory({
-                url: savedUrl,
-                prompt: finalPrompt,
-                negativePrompt: finalNeg,
-                presetName: `${preset.name} (自动)`,
-                profileName: profile.name,
-                size: `${result.request?.meta?.width ?? sz.width}x${result.request?.meta?.height ?? sz.height}`,
-                characters: matchedChars.map(c => c.name),
-            });
-
+            // Immediately replace marker in-place with a styled loading placeholder so the user sees live progress right at the marker position
+            const placeholderId = `cig_load_${Date.now().toString(36)}_${i}`;
+            const focusLabel = target.note ? `：${escapeHtml(target.note.slice(0, 22))}` : '';
+            const placeholderHtml = `<div class="cig-inline-loading" id="${placeholderId}"><span class="cig-inline-spinner"></span><span>正在生成配图${focusLabel}...</span></div>`;
+            message.mes = replaceMarkerRange(message.mes, target.start, target.end, `\n\n${placeholderHtml}\n\n`);
+            syncMessageSwipe(message);
             ctx.updateMessageBlock?.(messageIndex, message, { rerenderMessage: true });
-            await ctx.saveChat?.();
 
-            generatedCount++;
-            const win = document.getElementById('cig_window');
-            if (win?.classList.contains('hidden')) {
-                unseenCount++;
+            try {
+                updateFloatingIndicators(`识标 ${i + 1}/${totalToProcess}...`);
+                notify('info', `检测到标记，正在调用 Tag生成AI 撰写提示词 (${i + 1}/${totalToProcess})...`);
+
+                const craftedPrompt = await enhancePromptWithLLM({
+                    promptApi: s.promptApi,
+                    sourceText: sceneText,
+                    markerNote: target.note,
+                    promptSnippets: s.promptSnippets,
+                    autoIncludePromptLibrary: s.autoIncludePromptLibrary !== false,
+                    presetCategory: preset.category || '',
+                    systemPrompt: preset.systemPrompt,
+                    useChatContext: s.llmUseChatContext,
+                    contextMessages: s.llmContextMessages,
+                    messageIndex,
+                });
+
+                const finalPrompt = buildFinalPrompt(craftedPrompt, preset, {
+                    ...getActiveArtistStringOptions(),
+                });
+                const finalNeg = preset.negativePrompt || '';
+
+                updateFloatingIndicators(`生图 ${i + 1}/${totalToProcess}...`);
+                const result = await generateImage({
+                    profile,
+                    prompt: finalPrompt,
+                    negativePrompt: finalNeg,
+                    width: sz.width,
+                    height: sz.height,
+                    n: 1,
+                });
+
+                const savedUrl = await persistImageToServer(result.images[0], s.saveToServer);
+                const cleanAlt = (target.note || finalPrompt).replace(/[\[\]\r\n]+/g, ' ').slice(0, 80);
+                const imgHtml = `<img class="cig-inline-img" src="${escapeHtml(savedUrl)}" alt="${escapeHtml(cleanAlt)}" title="点击全屏查看" />`;
+
+                // Swap the loading placeholder in-place with the generated clickable image
+                const phIdx = message.mes.indexOf(placeholderHtml);
+                if (phIdx !== -1) {
+                    message.mes = replaceMarkerRange(message.mes, phIdx, phIdx + placeholderHtml.length, imgHtml);
+                } else {
+                    message.mes = `${message.mes}\n\n${imgHtml}\n\n`;
+                }
+                syncMessageSwipe(message);
+
+                pushHistory({
+                    url: savedUrl,
+                    prompt: finalPrompt,
+                    negativePrompt: finalNeg,
+                    presetName: `${preset.name} (自动)`,
+                    profileName: profile.name,
+                    size: `${result.request?.meta?.width ?? sz.width}x${result.request?.meta?.height ?? sz.height}`,
+                });
+
+                ctx.updateMessageBlock?.(messageIndex, message, { rerenderMessage: true });
+                await ctx.saveChat?.();
+
+                generatedCount++;
+                const win = document.getElementById('cig_window');
+                if (win?.classList.contains('hidden')) {
+                    unseenCount++;
+                }
+            } catch (stepErr) {
+                const errHtml = `<div class="cig-inline-error">配图生成失败：${escapeHtml(String(stepErr?.message || stepErr).slice(0, 90))}</div>`;
+                const phIdx = message.mes.indexOf(placeholderHtml);
+                if (phIdx !== -1) {
+                    message.mes = replaceMarkerRange(message.mes, phIdx, phIdx + placeholderHtml.length, errHtml);
+                    syncMessageSwipe(message);
+                    ctx.updateMessageBlock?.(messageIndex, message, { rerenderMessage: true });
+                    await ctx.saveChat?.();
+                }
+                throw stepErr;
             }
         }
 
         if (generatedCount > 0) {
-            notify('success', `已完成 ${generatedCount} 张配图并插入正文`);
+            notify('success', `已完成 ${generatedCount} 张配图并原地替换`);
         }
         return generatedCount;
     } catch (err) {
@@ -2066,13 +1851,7 @@ function bindPanelEvents() {
         btn.addEventListener('click', () => switchSettingsSubTab(btn.dataset.subtab));
     });
 
-    // Presets / Artist Strings sub-tabs
-    win.querySelectorAll('.cig-preset-subtab').forEach(btn => {
-        btn.addEventListener('click', () => switchPresetSubTab(btn.dataset.presetSubtab));
-    });
-
     // ---- Studio events ----
-    document.getElementById('cig_st_goto_chars').addEventListener('click', () => switchTab('characters'));
     document.getElementById('cig_st_goto_library')?.addEventListener('click', () => switchTab('library'));
     document.getElementById('cig_st_goto_artist')?.addEventListener('click', () => switchTab('artists'));
     document.getElementById('cig_st_use_library')?.addEventListener('change', e => {
@@ -2112,18 +1891,6 @@ function bindPanelEvents() {
             return;
         }
         await processMessageMarkers(targetIdx, { forceManual: true });
-    });
-
-    document.getElementById('cig_st_char_chips').addEventListener('click', e => {
-        const chip = e.target.closest('button[data-char-chip]');
-        if (!chip) return;
-        const id = chip.dataset.charChip;
-        if (selectedStudioCharIds.has(id)) {
-            selectedStudioCharIds.delete(id);
-        } else {
-            selectedStudioCharIds.add(id);
-        }
-        renderStudioCharChips();
     });
 
     win.querySelectorAll('button[data-st-size]').forEach(btn => {
@@ -2179,19 +1946,15 @@ function bindPanelEvents() {
         const statusEl = document.getElementById('cig_st_status');
         const s = getSettings();
         const preset = s.promptPresets.find(x => x.id === document.getElementById('cig_st_preset').value) || getActivePreset();
-        const selectedChars = s.characterProfiles.filter(c => selectedStudioCharIds.has(c.id));
-        const charContext = formatCharacterProfilesForLLM(selectedChars);
-        const charNeg = collectCharacterNegativeHints(selectedChars);
 
         btn.disabled = true;
         isGenerating = true;
         updateFloatingIndicators('识文生词...');
-        statusEl.textContent = '正在调用插件提示词 API...';
+        statusEl.textContent = '正在调用 Tag生成 API...';
         try {
             const expanded = await enhancePromptWithLLM({
                 promptApi: s.promptApi,
                 sourceText: document.getElementById('cig_st_prompt').value,
-                characterContextText: charContext,
                 promptSnippets: s.promptSnippets,
                 autoIncludePromptLibrary: s.autoIncludePromptLibrary !== false,
                 presetCategory: preset.category || '',
@@ -2200,13 +1963,6 @@ function bindPanelEvents() {
                 contextMessages: s.llmContextMessages,
             });
             document.getElementById('cig_st_prompt').value = expanded;
-            if (charNeg) {
-                const negEl = document.getElementById('cig_st_neg');
-                const existing = negEl.value.trim();
-                if (!existing.includes(charNeg)) {
-                    negEl.value = existing ? `${existing}, ${charNeg}` : charNeg;
-                }
-            }
             statusEl.textContent = `识文生词完成（${expanded.length} 字符）`;
         } catch (err) {
             statusEl.textContent = `失败：${err.message}`;
@@ -2222,267 +1978,6 @@ function bindPanelEvents() {
         activeAbortController?.abort();
     });
     document.getElementById('cig_st_gen_btn').addEventListener('click', () => runStudioGeneration());
-
-    // ---- Character Profiles events ----
-    document.getElementById('cig_char_select').addEventListener('change', e => {
-        activeCharacterId = e.target.value;
-        renderCharactersPanel();
-    });
-    document.getElementById('cig_char_add').addEventListener('click', async () => {
-        const defaultName = getCtx()?.name2 || '新角色';
-        const name = await askInput('新建角色档案', '请输入角色名称：', defaultName);
-        if (!name?.trim()) return;
-        const s = getSettings();
-        const profile = createCharacterProfile({ name: name.trim() });
-        s.characterProfiles.push(profile);
-        activeCharacterId = profile.id;
-        saveSettings();
-        renderCharactersPanel();
-    });
-    document.getElementById('cig_char_dup').addEventListener('click', () => {
-        const cur = getActiveCharacter();
-        if (!cur) return;
-        const s = getSettings();
-        const copy = createCharacterProfile({ ...cloneData(cur), id: makeId('char'), name: `${cur.name} (副本)` });
-        s.characterProfiles.push(copy);
-        activeCharacterId = copy.id;
-        saveSettings();
-        renderCharactersPanel();
-    });
-    document.getElementById('cig_char_del').addEventListener('click', async () => {
-        const cur = getActiveCharacter();
-        if (!cur) return;
-        if (!(await askConfirm('删除角色档案', `确定删除“${cur.name}”的外貌与服装档案吗？`))) return;
-        const s = getSettings();
-        s.characterProfiles = s.characterProfiles.filter(c => c.id !== cur.id);
-        activeCharacterId = s.characterProfiles[0]?.id || '';
-        saveSettings();
-        renderCharactersPanel();
-    });
-
-    const bindCharField = (id, key) => {
-        const el = document.getElementById(id);
-        if (!el) return;
-        const handler = () => {
-            const cur = getActiveCharacter();
-            if (!cur) return;
-            cur[key] = el.type === 'checkbox' ? el.checked : el.value;
-            cur.updatedAt = Date.now();
-            saveSettings();
-            if (key === 'name' || key === 'enabled') {
-                const opt = document.querySelector(`#cig_char_select option[value="${CSS.escape(cur.id)}"]`);
-                if (opt) opt.textContent = `${cur.name || '未命名'}${cur.enabled === false ? ' [停用]' : ''}`;
-                renderStudioCharChips();
-            }
-        };
-        el.addEventListener('input', handler);
-        el.addEventListener('change', handler);
-    };
-    bindCharField('cig_char_enabled', 'enabled');
-    bindCharField('cig_char_name', 'name');
-    bindCharField('cig_char_aliases', 'aliases');
-    bindCharField('cig_char_appearance', 'appearance');
-    bindCharField('cig_char_features', 'features');
-    bindCharField('cig_char_neg', 'negativeHints');
-    bindCharField('cig_char_notes', 'notes');
-
-    // Outfits sub-management
-    document.getElementById('cig_outfit_select').addEventListener('change', e => {
-        const cur = getActiveCharacter();
-        if (!cur) return;
-        cur.activeOutfitId = e.target.value;
-        cur.outfit = getActiveOutfitText(cur);
-        cur.updatedAt = Date.now();
-        saveSettings();
-        renderOutfitsSubpanel(cur);
-    });
-    document.getElementById('cig_outfit_desc').addEventListener('input', e => {
-        const cur = getActiveCharacter();
-        if (!cur) return;
-        const outfit = cur.outfits.find(o => o.id === cur.activeOutfitId);
-        if (outfit) outfit.description = e.target.value;
-        cur.outfit = e.target.value;
-        cur.updatedAt = Date.now();
-        saveSettings();
-    });
-    document.getElementById('cig_outfit_add').addEventListener('click', async () => {
-        const cur = getActiveCharacter();
-        if (!cur) return;
-        const name = await askInput('新建穿搭', '请输入服装/穿搭名称（如：礼服、雨夜风衣、睡衣）：', '新穿搭');
-        if (!name?.trim()) return;
-        const newOutfit = { id: makeId('outfit'), name: name.trim(), description: '' };
-        cur.outfits.push(newOutfit);
-        cur.activeOutfitId = newOutfit.id;
-        cur.outfit = '';
-        cur.updatedAt = Date.now();
-        saveSettings();
-        renderOutfitsSubpanel(cur);
-    });
-    document.getElementById('cig_outfit_rename').addEventListener('click', async () => {
-        const cur = getActiveCharacter();
-        if (!cur) return;
-        const outfit = cur.outfits.find(o => o.id === cur.activeOutfitId);
-        if (!outfit) return;
-        const name = await askInput('重命名穿搭', '请输入新名称：', outfit.name);
-        if (!name?.trim()) return;
-        outfit.name = name.trim();
-        saveSettings();
-        renderOutfitsSubpanel(cur);
-    });
-    document.getElementById('cig_outfit_del').addEventListener('click', async () => {
-        const cur = getActiveCharacter();
-        if (!cur) return;
-        if (cur.outfits.length <= 1) {
-            notify('warning', '至少需保留一套穿搭');
-            return;
-        }
-        const outfit = cur.outfits.find(o => o.id === cur.activeOutfitId);
-        if (!(await askConfirm('删除穿搭', `确定删除穿搭“${outfit?.name || ''}”吗？`))) return;
-        cur.outfits = cur.outfits.filter(o => o.id !== cur.activeOutfitId);
-        cur.activeOutfitId = cur.outfits[0].id;
-        cur.outfit = cur.outfits[0].description || '';
-        saveSettings();
-        renderOutfitsSubpanel(cur);
-    });
-
-    // Auto-maintain character archive toggles (only triggered when an image marker is detected or manually invoked)
-    const bindCharAutoSetting = (id, key) => {
-        const el = document.getElementById(id);
-        if (!el) return;
-        el.addEventListener('change', () => {
-            const s = getSettings();
-            s[key] = Boolean(el.checked);
-            saveSettings();
-            updateCharAutoStatus();
-        });
-    };
-    bindCharAutoSetting('cig_char_auto_maintain', 'autoMaintainCharacterProfiles');
-    bindCharAutoSetting('cig_char_auto_every', 'autoUpdateCharOnEveryReply');
-
-    // AI Extract from Character Card
-    document.getElementById('cig_char_from_card_btn').addEventListener('click', async () => {
-        const card = getCurrentSingleCard();
-        if (!card) {
-            notify('warning', '当前未打开单人角色卡');
-            return;
-        }
-        const btn = document.getElementById('cig_char_from_card_btn');
-        const sourceText = buildCardSourceText(card);
-
-        btn.disabled = true;
-        isGenerating = true;
-        updateFloatingIndicators('提取角色卡...');
-        try {
-            const s = getSettings();
-            const extracted = await extractCharacterProfileWithLLM({
-                promptApi: s.promptApi,
-                sourceText,
-                targetName: card.name || '',
-            });
-            const profile = createCharacterProfile({
-                name: extracted.name || card.name || '新角色',
-                appearance: extracted.appearance || '',
-                features: extracted.features || '',
-                outfit: extracted.outfit || '',
-                negativeHints: extracted.negativeHints || '',
-                outfits: extracted.outfit
-                    ? [{ id: makeId('outfit'), name: extracted.outfitName || '默认穿搭', description: extracted.outfit }]
-                    : [],
-            });
-            s.characterProfiles.push(profile);
-            activeCharacterId = profile.id;
-            saveSettings();
-            updateCharAutoStatus(`已于 ${formatNowShort()} 从角色卡提炼「${profile.name}」`);
-            renderCharactersPanel();
-            notify('success', `已从角色卡提炼「${profile.name}」的外貌、外观与穿搭`);
-        } catch (err) {
-            notify('error', `提取失败：${err.message}`);
-        } finally {
-            isGenerating = false;
-            updateFloatingIndicators();
-            btn.disabled = false;
-        }
-    });
-
-    // AI Update from recent chat prose
-    document.getElementById('cig_char_from_chat_btn').addEventListener('click', async () => {
-        const cur = getActiveCharacter();
-        if (!cur) {
-            notify('warning', '请先选择或新建一个角色档案');
-            return;
-        }
-        const ctx = getCtx();
-        if (!ctx?.chat?.length) {
-            notify('warning', '当前没有聊天正文');
-            return;
-        }
-        const btn = document.getElementById('cig_char_from_chat_btn');
-        const recent = ctx.chat
-            .slice(-6)
-            .filter(m => m && m.mes)
-            .map(m => `${m.name || (m.is_user ? ctx.name1 : ctx.name2) || 'Speaker'}: ${String(m.mes).replace(/!\[[^\]]*\]\([^)]+\)/g, '').replace(/<[^>]+>/g, '').trim()}`)
-            .join('\n\n');
-
-        btn.disabled = true;
-        isGenerating = true;
-        updateFloatingIndicators('更新角色穿搭...');
-        try {
-            const s = getSettings();
-            const extracted = await extractCharacterProfileWithLLM({
-                promptApi: s.promptApi,
-                sourceText: recent,
-                targetName: cur.name,
-                existingProfile: cur,
-            });
-            const res = applyExtractedCharacterUpdate(cur, extracted, {
-                createNewOnChange: true,
-                forceUpdateOutfit: true,
-            });
-            saveSettings();
-            const msg = res.outfitAdded
-                ? `已为「${cur.name}」新增并切换至新穿搭`
-                : (res.outfitSwitched ? `已将「${cur.name}」切换至匹配穿搭` : `已根据近期正文更新「${cur.name}」的外貌与穿搭`);
-            updateCharAutoStatus(`已于 ${formatNowShort()} ${msg}`);
-            renderCharactersPanel();
-            notify('success', msg);
-        } catch (err) {
-            notify('error', `更新失败：${err.message}`);
-        } finally {
-            isGenerating = false;
-            updateFloatingIndicators();
-            btn.disabled = false;
-        }
-    });
-
-    document.getElementById('cig_char_export_btn').addEventListener('click', () => {
-        const s = getSettings();
-        downloadTextFile('cig-characters.json', JSON.stringify({ characterProfiles: s.characterProfiles }, null, 2));
-    });
-    document.getElementById('cig_char_import_btn').addEventListener('click', () => {
-        document.getElementById('cig_char_import_file').click();
-    });
-    document.getElementById('cig_char_import_file').addEventListener('change', async e => {
-        const file = e.target.files?.[0];
-        if (!file) return;
-        try {
-            const json = JSON.parse(await file.text());
-            const list = Array.isArray(json) ? json : (json.characterProfiles || json.characters || []);
-            if (!Array.isArray(list) || list.length === 0) {
-                throw new Error('文件中未找到角色档案数组');
-            }
-            const s = getSettings();
-            const imported = list.map(item => createCharacterProfile({ ...item, id: makeId('char') }));
-            s.characterProfiles.push(...imported);
-            activeCharacterId = imported[0].id;
-            saveSettings();
-            renderCharactersPanel();
-            notify('success', `已导入 ${imported.length} 个角色档案`);
-        } catch (err) {
-            notify('error', `导入失败：${err.message}`);
-        } finally {
-            e.target.value = '';
-        }
-    });
 
     // ---- Gallery events ----
     document.getElementById('cig_gal_search').addEventListener('input', () => renderGallery());
@@ -2963,14 +2458,12 @@ function bindPanelEvents() {
     bindSetting('cig_enabled', 'enabled', Boolean, syncPromptInjection);
     bindSetting('cig_inject_prompt', 'injectPromptToChat', Boolean, syncPromptInjection);
     bindSetting('cig_auto_detect', 'autoDetectTag', Boolean);
-    bindSetting('cig_auto_include_chars', 'autoIncludeCharacterProfiles', Boolean);
     bindSetting('cig_marker_token', 'markerToken', v => String(v || DEFAULT_MARKER_TOKEN).trim() || DEFAULT_MARKER_TOKEN, syncPromptInjection);
     bindSetting('cig_inject_depth', 'injectDepth', v => normalizeInjectDepth(v, 0), syncPromptInjection);
     bindSetting('cig_inject_template', 'injectTemplate', v => v, syncPromptInjection);
     bindSetting('cig_ctx_before', 'contextBeforeChars', v => Math.max(100, Math.min(3000, Number(v) || 700)));
     bindSetting('cig_ctx_after', 'contextAfterChars', v => Math.max(0, Math.min(1500, Number(v) || 220)));
     bindSetting('cig_max_per_msg', 'maxImagesPerMessage', v => Math.max(1, Math.min(5, Number(v) || 2)));
-    bindSetting('cig_insert_mode', 'insertMode');
     bindSetting('cig_llm_use_ctx', 'llmUseChatContext', Boolean);
     bindSetting('cig_llm_use_library', 'autoIncludePromptLibrary', Boolean, () => {
         const enabled = getSettings().autoIncludePromptLibrary !== false;
@@ -3011,7 +2504,6 @@ function bindPanelEvents() {
             }
             saveSettings();
             if (key === 'mode' || key === 'baseUrl' || key === 'apiKey') {
-                updateCharAutoStatus();
             }
         };
         el.addEventListener('input', handler);
@@ -3391,11 +2883,11 @@ async function init() {
         safeRun('renderApiPanel', renderApiPanel);
         safeRun('renderPresetPanel', renderPresetPanel);
         safeRun('renderSettingsPanels', renderSettingsPanels);
-        safeRun('renderCharactersPanel', renderCharactersPanel);
         safeRun('renderSnippetList', renderSnippetList);
         safeRun('renderGallery', renderGallery);
         safeRun('applyPresetDefaultsToStudio', () => applyPresetDefaultsToStudio(getActivePreset()));
         safeRun('bindPanelEvents', bindPanelEvents);
+        safeRun('ensureInlineLightboxListener', ensureInlineLightboxListener);
         safeRun('setupWindowDraggingAndResize', setupWindowDraggingAndResize);
         safeRun('registerSlashCommands', registerSlashCommands);
         safeRun('applyWindowGeometry', applyWindowGeometry);
@@ -3418,8 +2910,6 @@ async function init() {
                     eventSource.on(event_types.CHAT_CHANGED, () => {
                         setTimeout(() => {
                             safeRun('syncPromptInjection', syncPromptInjection);
-                            safeRun('renderStudioCharChips', renderStudioCharChips);
-                            safeRun('updateCharAutoStatus', updateCharAutoStatus);
                         }, 250);
                     });
                 }
