@@ -182,10 +182,10 @@
     color: #fff;
 }
 
-/* Top 6-Tab Navigation */
+/* Top 7-Tab Navigation */
 .cig-window .cig-tabs {
     display: grid;
-    grid-template-columns: repeat(6, minmax(0, 1fr));
+    grid-template-columns: repeat(7, minmax(0, 1fr));
     gap: 5px;
     padding: 8px 12px;
     border-bottom: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.1));

@@ -1,16 +1,17 @@
 {
     "display_name": "自定义生图 API 助手 (Custom Image Gen)",
-    "loading_order": 15,
+    "loading_order": 99,
     "requires": [],
     "optional": [],
     "dependencies": [],
     "js": "index.js",
     "css": "style.css",
     "author": "Custom",
-    "version": "1.6.3",
+    "version": "1.6.4",
     "homePage": "https://github.com/kkkjnm-boop/st-custom-image-gen",
     "auto_update": false,
     "minimum_client_version": "1.10.0",
+    "generate_interceptor": "cigGenerateInterceptor",
     "hooks": {
         "enable": "onEnable",
         "disable": "onDisable"

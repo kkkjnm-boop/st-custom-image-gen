@@ -52,7 +52,7 @@ import {
 } from './modules/api.js';
 
 const INJECT_PROMPT_KEY = 'cig_auto_tag_inject';
-const EXT_VERSION = '1.6.3';
+const EXT_VERSION = '1.6.4';
 const FAB_ICON_SVG = `<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18.37 2.63 14 7l-1.59-1.59a2 2 0 0 0-2.82 0L8 7l9 9 1.59-1.59a2 2 0 0 0 0-2.82L17 10l4.37-4.37a2.12 2.12 0 1 0-3-3Z"/><path d="M9 8c-2 3-4 3.5-7 4l8 10c2-1 6-5 6-7"/><path d="M14.5 17.5 4.5 15"/></svg>`;
 
 let initialized = false;
@@ -211,43 +211,62 @@ function mergeOfficialMossSnippets(settings, { updateBuiltins = false } = {}) {
 
 function upgradeUnmodifiedDefaultPresets(settings) {
     if (!Array.isArray(settings.promptPresets)) return;
-    const fingerprints = {
-        preset_latent_moss: [
-            '严格保持提供的角色外貌、发型瞳色、标志特征与当前穿着服装一致',
-            '【先明确角色信息（内部判断并在提示词最开头直接写明）】',
-            '你是一名专业图像提示词工程师，目标生图模型为 Latent.moe（底层 MOSS-Image，NovelAI 兼容协议，CFG 固定为 1）。',
-        ],
+    const masterDef = DEFAULT_PROMPT_PRESETS[0];
+    const mossFingerprints = [
+        '严格保持提供的角色外貌、发型瞳色、标志特征与当前穿着服装一致',
+        '【先明确角色信息（内部判断并在提示词最开头直接写明）】',
+        '你是一名专业图像提示词工程师，目标生图模型为 Latent.moe（底层 MOSS-Image，NovelAI 兼容协议，CFG 固定为 1）。',
+        '你是一名专业图像提示词工程师，负责将小说/对话正文改写为可直接送入生图模型（Latent.moe / MOSS-Image，CFG 固定为 1）的英文提示词。',
+    ];
+    const legacySecondaryFingerprints = {
         preset_latent_tags: [
             '开头放质量词与核心 Danbooru 标签',
             '严格遵循 OpenMOSS 官方推荐标签顺序：Quality -> Score -> Meta -> Year -> Character -> Series -> General',
             '你是一名图像提示词工程师，目标模型为 Latent.moe（MOSS-Image，标签+自然语言混合模式）。',
+            '你是一名图像提示词工程师，负责将正文改写为「标准英文 Tag + 英文自然语言场景」混合格式的生图提示词',
         ],
         preset_latent_landscape: [
             '改写为一段具象的英文横幅电影感插画/摄影画面描述',
             '先在英文提示词开头明确角色人数、性别与英文角色名；判断是否为同人角色',
             '你是一名电影感横幅插画/摄影提示词工程师，目标模型为 Latent.moe（MOSS-Image，1536×928 横版）。',
+            '你是一名图像提示词工程师，负责将正文改写为适合宽幅画面（1536×928）的空间构图提示词',
         ],
         preset_passthrough: [
             '将输入内容结合角色外貌与服装信息直接整理为清晰、忠实原意的生图提示词',
             '将输入内容结合角色档案整理为清晰、忠实原意的英文生图提示词',
             '直接输出忠实原意、不超过 2000 字符的英文生图提示词正文；不使用权重语法或负面词',
+            '只写正文实际存在的画面要素，精炼不冗余，不擅自添加画风词',
         ],
     };
-    const defaultMap = new Map(DEFAULT_PROMPT_PRESETS.map(p => [p.id, p]));
+
+    const nextList = [];
     for (const preset of settings.promptPresets) {
-        const fps = fingerprints[preset?.id];
-        const nextDef = defaultMap.get(preset?.id);
-        if (!fps || !nextDef) continue;
+        if (!preset) continue;
         const sys = String(preset.systemPrompt || '');
-        if (fps.some(fp => sys.includes(fp))) {
-            preset.name = nextDef.name;
-            preset.category = nextDef.category;
-            preset.rawMode = nextDef.rawMode;
-            preset.systemPrompt = nextDef.systemPrompt;
-            if (preset.id === 'preset_latent_tags' && String(preset.prefix || '').trim() === 'best quality, highres, masterpiece,') {
-                preset.prefix = nextDef.prefix;
+        if (preset.id === masterDef.id) {
+            if (mossFingerprints.some(fp => sys.includes(fp))) {
+                preset.name = masterDef.name;
+                preset.category = masterDef.category;
+                preset.rawMode = masterDef.rawMode;
+                preset.systemPrompt = masterDef.systemPrompt;
             }
+            nextList.push(preset);
+            continue;
         }
+        const secFps = legacySecondaryFingerprints[preset.id];
+        if (secFps && secFps.some(fp => sys.includes(fp))) {
+            // Unmodified legacy secondary preset -> prune so only the single master preset remains
+            continue;
+        }
+        nextList.push(preset);
+    }
+
+    if (nextList.length === 0) {
+        nextList.push(cloneData(masterDef));
+    }
+    settings.promptPresets = nextList;
+    if (!settings.promptPresets.some(p => p.id === settings.activePresetId)) {
+        settings.activePresetId = settings.promptPresets[0].id;
     }
 }
 
@@ -477,8 +496,30 @@ function syncPromptInjection() {
 
     const hintEl = document.getElementById('cig_st_marker_hint');
     if (hintEl) hintEl.textContent = cfg.marker;
+
+    const statusEl = document.getElementById('cig_inject_status');
+    if (statusEl) {
+        if (cfg.active) {
+            statusEl.textContent = `主 AI 注入状态：已开启（四层必达 · depth=${cfg.depth} · 标记 ${cfg.marker}）`;
+        } else {
+            statusEl.textContent = '主 AI 注入状态：未开启（请勾选下方“启用插件”和“向主 AI 注入提示词”）';
+        }
+    }
     return cfg;
 }
+
+/**
+ * SillyTavern manifest `generate_interceptor` hook: runs before every generation
+ * to ensure the marker instruction is always synced into extension_prompts.
+ */
+globalThis.cigGenerateInterceptor = async function cigGenerateInterceptor(_chat, _contextSize, _abort, type) {
+    if (type === 'quiet') return;
+    try {
+        syncPromptInjection();
+    } catch (err) {
+        console.warn('[CustomImageGen] generate_interceptor 同步注入失败：', err);
+    }
+};
 
 async function loadPanelHtml() {
     // Prefer direct relative fetch so it works regardless of install folder name and avoids DOMPurify/Handlebars stripping
@@ -2030,10 +2071,7 @@ function bindPanelEvents() {
     // ---- Studio events ----
     document.getElementById('cig_st_goto_chars').addEventListener('click', () => switchTab('characters'));
     document.getElementById('cig_st_goto_library')?.addEventListener('click', () => switchTab('library'));
-    document.getElementById('cig_st_goto_artist')?.addEventListener('click', () => {
-        switchTab('presets');
-        switchPresetSubTab('artist_strings');
-    });
+    document.getElementById('cig_st_goto_artist')?.addEventListener('click', () => switchTab('artists'));
     document.getElementById('cig_st_use_library')?.addEventListener('change', e => {
         const enabled = Boolean(e.target.checked);
         getSettings().autoIncludePromptLibrary = enabled;
@@ -2804,6 +2842,22 @@ function bindPanelEvents() {
         saveSettings();
         renderPresetPanel();
     });
+    document.getElementById('cig_preset_reset_default')?.addEventListener('click', async () => {
+        if (!(await askConfirm('恢复默认预设规范', '将当前预设恢复为内置的 6 步思维链识图 AI 写作规范，确定继续吗？'))) return;
+        const cur = getActivePreset();
+        const def = DEFAULT_PROMPT_PRESETS[0];
+        cur.name = def.name;
+        cur.category = def.category;
+        cur.recommendedSize = def.recommendedSize;
+        cur.rawMode = def.rawMode;
+        cur.prefix = '';
+        cur.suffix = '';
+        cur.negativePrompt = '';
+        cur.systemPrompt = def.systemPrompt;
+        saveSettings();
+        renderPresetPanel();
+        notify('success', '已恢复内置 6 步思维链识图 AI 写作规范');
+    });
     document.getElementById('cig_preset_add').addEventListener('click', async () => {
         const name = await askInput('新建预设', '请输入预设名称：', '新提示词预设');
         if (!name?.trim()) return;
@@ -3368,7 +3422,11 @@ async function init() {
                 }
 
                 // Refresh setExtensionPrompt right before every generation so custom presets / chat switches never lose it
-                for (const preGenEvt of [event_types.GENERATION_STARTED, event_types.GENERATE_BEFORE_COMBINE_PROMPTS]) {
+                for (const preGenEvt of [
+                    event_types.GENERATION_AFTER_COMMANDS,
+                    event_types.GENERATION_STARTED,
+                    event_types.GENERATE_BEFORE_COMBINE_PROMPTS,
+                ]) {
                     if (preGenEvt) {
                         eventSource.on(preGenEvt, () => {
                             safeRun('syncPromptInjection', syncPromptInjection);
@@ -3376,7 +3434,7 @@ async function init() {
                     }
                 }
 
-                // Guaranteed Chat Completion fallback: runs last after Prompt Manager & other extensions (e.g. TRANS-AM)
+                // Layer 3: Chat Completion Prompt Ready (after Prompt Manager builds eventData.chat)
                 if (event_types.CHAT_COMPLETION_PROMPT_READY) {
                     registerLast(event_types.CHAT_COMPLETION_PROMPT_READY, eventData => {
                         try {
@@ -3391,10 +3449,34 @@ async function init() {
                                 role: 'system',
                             });
                             if (res.injected) {
-                                console.info(`[CustomImageGen] 已通过 CHAT_COMPLETION_PROMPT_READY 补注入配图标记指令 (index=${res.index}, depth=${cfg.depth})`);
+                                console.info(`[CustomImageGen] 已通过 CHAT_COMPLETION_PROMPT_READY 注入配图标记指令 (index=${res.index}, depth=${cfg.depth})`);
                             }
                         } catch (err) {
                             console.warn('[CustomImageGen] CHAT_COMPLETION_PROMPT_READY 注入失败：', err);
+                        }
+                    });
+                }
+
+                // Layer 4 (Final Wire Guarantee): Chat Completion Settings Ready (right before POST /api/backends/chat-completions/generate)
+                // Catches extensions/presets (e.g. TRANS-AM / TavernWeave) that rewrite generate_data.messages after PROMPT_READY.
+                if (event_types.CHAT_COMPLETION_SETTINGS_READY) {
+                    registerLast(event_types.CHAT_COMPLETION_SETTINGS_READY, eventData => {
+                        try {
+                            if (!eventData || !Array.isArray(eventData.messages) || eventData.messages.length === 0) return;
+                            if (eventData.type === 'quiet' || eventData.quiet || isGenerating) return;
+                            const cfg = getActiveMarkerInjectionConfig();
+                            if (!cfg.active || !cfg.finalText) return;
+                            const res = injectMarkerIntoChatMessages(eventData.messages, {
+                                marker: cfg.marker,
+                                promptText: cfg.finalText,
+                                depth: cfg.depth,
+                                role: 'system',
+                            });
+                            if (res.injected) {
+                                console.info(`[CustomImageGen] 已通过 CHAT_COMPLETION_SETTINGS_READY 最终发包前补注入配图标记指令 (index=${res.index}, depth=${cfg.depth})`);
+                            }
+                        } catch (err) {
+                            console.warn('[CustomImageGen] CHAT_COMPLETION_SETTINGS_READY 注入失败：', err);
                         }
                     });
                 }
