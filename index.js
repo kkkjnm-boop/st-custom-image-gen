@@ -308,23 +308,59 @@ function syncPromptInjection() {
 }
 
 async function loadPanelHtml() {
+    // Prefer direct relative fetch so it works regardless of install folder name and avoids DOMPurify/Handlebars stripping
+    const directCandidates = [
+        new URL('./panel.html?v=1.2.1', import.meta.url).href,
+        new URL('./panel.html', import.meta.url).href,
+    ];
+    for (const url of directCandidates) {
+        try {
+            const res = await fetch(url, { cache: 'no-store' });
+            if (res.ok) {
+                const html = await res.text();
+                if (html && html.includes('id="cig_fab"') && html.includes('id="cig_window"')) {
+                    return html;
+                }
+            }
+        } catch (err) {
+            console.warn('[CustomImageGen] 直接读取 panel.html 失败：', url, err);
+        }
+    }
+
     const ctx = getCtx();
     if (typeof ctx?.renderExtensionTemplateAsync === 'function') {
         try {
-            return await ctx.renderExtensionTemplateAsync(EXTENSION_FOLDER, 'panel', {});
+            const html = await ctx.renderExtensionTemplateAsync(EXTENSION_FOLDER, 'panel', {});
+            if (html && html.includes('id="cig_fab"')) {
+                return html;
+            }
         } catch (err) {
-            console.warn('[CustomImageGen] renderExtensionTemplateAsync(panel) 回退至 fetch：', err);
+            console.warn('[CustomImageGen] renderExtensionTemplateAsync(panel) 失败：', err);
         }
     }
-    const url = new URL('./panel.html', import.meta.url);
-    const res = await fetch(url);
-    if (!res.ok) throw new Error(`无法加载 panel.html (HTTP ${res.status})`);
-    return await res.text();
+
+    throw new Error('未能加载 panel.html（请确认插件目录完整且已刷新页面）');
+}
+
+function ensureStylesLoaded() {
+    const win = document.getElementById('cig_window');
+    if (!win || typeof window.getComputedStyle !== 'function') return;
+    const computed = window.getComputedStyle(win);
+    const cssLoaded = computed.zIndex === '9010' && (!win.classList.contains('hidden') || computed.display === 'none');
+    if (!cssLoaded && !document.getElementById('cig_force_style')) {
+        const link = document.createElement('link');
+        link.id = 'cig_force_style';
+        link.rel = 'stylesheet';
+        link.href = new URL('./style.css?v=1.2.1', import.meta.url).href;
+        document.head?.appendChild(link);
+    }
 }
 
 function clampPosition(left, top, width, height, pad = 6) {
-    const maxLeft = Math.max(pad, window.innerWidth - width - pad);
-    const maxTop = Math.max(pad, window.innerHeight - height - pad);
+    const vw = window.innerWidth || document.documentElement?.clientWidth || 1280;
+    const vh = window.innerHeight || document.documentElement?.clientHeight || 720;
+    const maxLeft = Math.max(pad, vw - width - pad);
+    const maxTop = Math.max(pad, vh - height - pad);
     return {
         left: Math.min(Math.max(pad, left), maxLeft),
         top: Math.min(Math.max(pad, top), maxTop),
@@ -337,13 +373,18 @@ function syncFloatingBall() {
     if (!fab) return;
     const s = getSettings();
 
-    // Sole entry: floating icon is always kept accessible
+    // Sole entry: floating icon is always kept visible and above ST drawers
     fab.classList.remove('hidden');
+    fab.style.display = 'flex';
+    fab.style.position = 'fixed';
+    fab.style.zIndex = '9000';
+    fab.style.visibility = 'visible';
     fab.style.opacity = String(Math.min(1, Math.max(0.35, Number(s.floatingBallOpacity) || 0.92)));
     fab.classList.toggle('is-open', Boolean(win && !win.classList.contains('hidden')));
 
-    if (s.floatingBallPos && Number.isFinite(s.floatingBallPos.left) && Number.isFinite(s.floatingBallPos.top)) {
-        const { left, top } = clampPosition(s.floatingBallPos.left, s.floatingBallPos.top, 50, 50, 8);
+    const pos = s.floatingBallPos;
+    if (pos && Number.isFinite(Number(pos.left)) && Number.isFinite(Number(pos.top))) {
+        const { left, top } = clampPosition(Number(pos.left), Number(pos.top), 50, 50, 8);
         fab.style.left = `${left}px`;
         fab.style.top = `${top}px`;
         fab.style.right = 'auto';
@@ -2344,48 +2385,86 @@ function registerSlashCommands() {
     }));
 }
 
+let initializing = false;
+
 async function init() {
-    if (initialized) return;
-    initialized = true;
+    if (initialized || initializing) return;
+    if (!document.body) return;
+    initializing = true;
 
-    const ctx = getCtx();
-    if (!ctx) return;
+    try {
+        // Sole entry: mount only floating icon + unified floating window onto document.body
+        if (!document.getElementById('cig_fab')) {
+            const panelHtml = await loadPanelHtml();
+            document.body.insertAdjacentHTML('beforeend', panelHtml);
+        }
 
-    // Sole entry: mount only floating icon + unified floating window onto document.body
-    const panelHtml = await loadPanelHtml();
-    document.body.insertAdjacentHTML('beforeend', panelHtml);
+        // Immediately make the floating ball visible and interactive before secondary init steps
+        try {
+            ensureStylesLoaded();
+        } catch (err) {
+            console.warn('[CustomImageGen] 样式检查跳过：', err);
+        }
+        try {
+            syncFloatingBall();
+        } catch (err) {
+            console.error('[CustomImageGen] 悬浮球渲染异常：', err);
+        }
+        try {
+            setupFabDragging();
+        } catch (err) {
+            console.error('[CustomImageGen] 悬浮球拖拽初始化异常：', err);
+        }
 
-    renderApiPanel();
-    renderPresetPanel();
-    renderSettingsPanels();
-    renderCharactersPanel();
-    renderSnippetList();
-    renderGallery();
-    applyPresetDefaultsToStudio(getActivePreset());
+        const safeRun = (label, fn) => {
+            try {
+                fn();
+            } catch (err) {
+                console.error(`[CustomImageGen] ${label} 失败：`, err);
+            }
+        };
 
-    bindPanelEvents();
-    setupFabDragging();
-    setupWindowDraggingAndResize();
-    registerSlashCommands();
+        safeRun('renderApiPanel', renderApiPanel);
+        safeRun('renderPresetPanel', renderPresetPanel);
+        safeRun('renderSettingsPanels', renderSettingsPanels);
+        safeRun('renderCharactersPanel', renderCharactersPanel);
+        safeRun('renderSnippetList', renderSnippetList);
+        safeRun('renderGallery', renderGallery);
+        safeRun('applyPresetDefaultsToStudio', () => applyPresetDefaultsToStudio(getActivePreset()));
+        safeRun('bindPanelEvents', bindPanelEvents);
+        safeRun('setupWindowDraggingAndResize', setupWindowDraggingAndResize);
+        safeRun('registerSlashCommands', registerSlashCommands);
+        safeRun('applyWindowGeometry', applyWindowGeometry);
+        safeRun('syncPromptInjection', syncPromptInjection);
 
-    syncFloatingBall();
-    applyWindowGeometry();
-    syncPromptInjection();
+        const ctx = getCtx();
+        const { eventSource, event_types } = ctx || {};
+        if (eventSource && event_types) {
+            safeRun('bindEvents', () => {
+                if (event_types.CHAT_CHANGED) {
+                    eventSource.on(event_types.CHAT_CHANGED, () => {
+                        setTimeout(() => {
+                            safeRun('syncPromptInjection', syncPromptInjection);
+                            safeRun('renderStudioCharChips', renderStudioCharChips);
+                        }, 150);
+                    });
+                }
+                if (event_types.MESSAGE_RECEIVED) {
+                    eventSource.on(event_types.MESSAGE_RECEIVED, idx => {
+                        processMessageMarkers(idx);
+                    });
+                }
+            });
+        }
 
-    const { eventSource, event_types } = ctx;
-    if (eventSource && event_types) {
-        eventSource.on(event_types.CHAT_CHANGED, () => {
-            setTimeout(() => {
-                syncPromptInjection();
-                renderStudioCharChips();
-            }, 150);
-        });
-        eventSource.on(event_types.MESSAGE_RECEIVED, idx => {
-            processMessageMarkers(idx);
-        });
+        initialized = true;
+        console.log('[CustomImageGen] v1.2.1 悬浮窗单入口版加载完成');
+    } catch (err) {
+        console.error('[CustomImageGen] 初始化失败：', err);
+        notify('error', `生图助手初始化失败：${err.message}`);
+    } finally {
+        initializing = false;
     }
-
-    console.log('[CustomImageGen] v1.2.0 悬浮窗单入口版加载完成');
 }
 
 export function onEnable() {
@@ -2394,6 +2473,9 @@ export function onEnable() {
     saveSettings();
     const cb = document.getElementById('cig_enabled');
     if (cb) cb.checked = true;
+    if (!initialized) {
+        init().catch(err => console.error('[CustomImageGen] onEnable 初始化失败：', err));
+    }
     syncPromptInjection();
     syncFloatingBall();
 }
@@ -2408,19 +2490,27 @@ export function onDisable() {
     closeFloatingWindow();
 }
 
+function scheduleInit() {
+    init().catch(err => console.error('[CustomImageGen] 初始化异常：', err));
+}
+
 (() => {
     const ctx = getCtx();
     if (ctx?.eventSource && ctx?.event_types?.APP_READY) {
-        ctx.eventSource.on(ctx.event_types.APP_READY, () => {
-            setTimeout(() => {
-                init().catch(err => console.error('[CustomImageGen] 初始化失败：', err));
-            }, 0);
-        });
-    } else if (document.readyState === 'loading') {
-        document.addEventListener('DOMContentLoaded', () => {
-            init().catch(err => console.error('[CustomImageGen] 初始化失败：', err));
-        });
-    } else {
-        init().catch(err => console.error('[CustomImageGen] 初始化失败：', err));
+        try {
+            ctx.eventSource.on(ctx.event_types.APP_READY, () => {
+                setTimeout(scheduleInit, 0);
+            });
+        } catch (err) {
+            console.warn('[CustomImageGen] 监听 APP_READY 失败：', err);
+        }
     }
+
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', () => setTimeout(scheduleInit, 100), { once: true });
+    }
+
+    // Fallback timers in case APP_READY already fired before module attached or was not replayed
+    setTimeout(scheduleInit, 300);
+    setTimeout(scheduleInit, 1500);
 })();
