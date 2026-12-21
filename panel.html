@@ -16,7 +16,7 @@
         <div class="cig-win-title">
             <span class="cig-logo-dot"><i class="fa-solid fa-paintbrush"></i></span>
             <span>生图助手</span>
-            <span class="cig-ver-pill">v1.7.5</span>
+            <span class="cig-ver-pill">v1.7.6</span>
             <span id="cig_win_status_pill" class="cig-status-pill hidden"></span>
         </div>
         <div class="cig-win-controls">
@@ -169,14 +169,31 @@
 
         <!-- ==================== Tab 5: 画廊 ==================== -->
         <div class="cig-tab-panel" data-panel="gallery">
-            <div class="cig-row cig-row-between cig-row-wrap">
-                <input id="cig_gal_search" type="text" class="text_pole flex1" placeholder="搜索提示词、预设或 API 名称..." />
-                <span class="cig-hint">共 <b id="cig_gal_count">0</b> 张</span>
-                <button id="cig_gal_clear" type="button" class="menu_button cig-btn-sm">
-                    <i class="fa-solid fa-broom"></i> 清空历史
-                </button>
+            <div class="cig-card cig-gal-toolbar">
+                <div class="cig-row cig-row-between cig-row-wrap">
+                    <div class="cig-row" style="gap:8px;">
+                        <span class="cig-count-pill"><i class="fa-solid fa-images"></i> 共 <b id="cig_gal_count">0</b> 张</span>
+                        <div id="cig_gal_layout_bar" class="cig-gal-layout-bar" role="group" aria-label="画廊布局切换">
+                            <button type="button" class="cig-gal-layout-btn active" data-gal-layout="grid-2" title="双列竖图大图（默认）">
+                                <i class="fa-solid fa-table-cells-large"></i> 双列
+                            </button>
+                            <button type="button" class="cig-gal-layout-btn" data-gal-layout="grid-3" title="三列紧凑网格">
+                                <i class="fa-solid fa-table-cells"></i> 紧凑
+                            </button>
+                            <button type="button" class="cig-gal-layout-btn" data-gal-layout="list" title="详情列表（展示完整提示词与标签）">
+                                <i class="fa-solid fa-list"></i> 列表
+                            </button>
+                        </div>
+                    </div>
+                    <button id="cig_gal_clear" type="button" class="menu_button cig-btn-sm">
+                        <i class="fa-solid fa-broom"></i> 清空历史
+                    </button>
+                </div>
+                <div class="cig-row">
+                    <input id="cig_gal_search" type="text" class="text_pole flex1" placeholder="搜索提示词、预设、尺寸或来源..." />
+                </div>
             </div>
-            <div id="cig_gal_grid" class="cig-gallery-grid"></div>
+            <div id="cig_gal_grid" class="cig-gallery-grid is-grid-2"></div>
         </div>
 
         <!-- ==================== Tab 2: 提示词库（独立管理页，专供Tag生成AI） ==================== -->

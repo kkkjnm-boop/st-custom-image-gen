@@ -2,7 +2,7 @@
 
 适用于 **SillyTavern（酒馆）** 的第三方 UI 扩展插件，零构建依赖（原生 ES Module）。**仅保留可拖拽悬浮窗图标作为唯一入口**，实现主 AI 原地插标 → Tag生成AI 结合全量启用词库写词 → 画师串前置 → 原地生图替换（含生图中美化占位与点击全屏查看）完整闭环。
 
-**v1.7.5 当前专注兼容 `https://latent.moe/api/novelai`**（NovelAI 兼容协议，底层为 MOSS-Image，原生支持跨域直连与 ZIP 自动解包），内置 [OpenMOSS/MOSS-Image](https://github.com/OpenMOSS/MOSS-Image) 官方提示词规范/词库/示例、**18 套 NSFW 专属提示词库**以及 **190+ 热门动漫、二游、Galgame、主机游戏、国漫与 VTuber 作品/角色 Danbooru Tag 词库**；提供独立「提示词库（支持在线新建/编辑/Token 实时统计）」与「画师串」管理页、单一精修「Tag生成AI 6 步思维链预设（NSFW 场景优先）」、全屏可缩放拖拽看图灯箱与四层必达主 AI 标记注入。
+**v1.7.6 当前专注兼容 `https://latent.moe/api/novelai`**（NovelAI 兼容协议，底层为 MOSS-Image，原生支持跨域直连与 ZIP 自动解包），内置 [OpenMOSS/MOSS-Image](https://github.com/OpenMOSS/MOSS-Image) 官方提示词规范/词库/示例、**18 套 NSFW 专属提示词库**以及 **190+ 热门动漫、二游、Galgame、主机游戏、国漫与 VTuber 作品/角色 Danbooru Tag 词库**；提供全新双列/紧凑/列表三视图画廊、独立「提示词库（支持在线新建/编辑/Token 实时统计）」与「画师串」管理页、单一精修「Tag生成AI 6 步思维链预设（NSFW 场景优先）」、移动端防塌陷全屏双指缩放灯箱与四层必达主 AI 标记注入。
 
 ## 核心工作流
 

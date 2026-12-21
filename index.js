@@ -44,7 +44,7 @@ import {
 } from './modules/api.js';
 
 const INJECT_PROMPT_KEY = 'cig_auto_tag_inject';
-const EXT_VERSION = '1.7.5';
+const EXT_VERSION = '1.7.6';
 const FAB_ICON_SVG = `<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18.37 2.63 14 7l-1.59-1.59a2 2 0 0 0-2.82 0L8 7l9 9 1.59-1.59a2 2 0 0 0 0-2.82L17 10l4.37-4.37a2.12 2.12 0 1 0-3-3Z"/><path d="M9 8c-2 3-4 3.5-7 4l8 10c2-1 6-5 6-7"/><path d="M14.5 17.5 4.5 15"/></svg>`;
 
 let initialized = false;
@@ -369,8 +369,37 @@ async function openImageLightbox(url, caption = '') {
         `;
         document.body.appendChild(overlay);
 
-        const state = { scale: 1, tx: 0, ty: 0, dragging: false, startX: 0, startY: 0, origTx: 0, origTy: 0 };
+        const state = {
+            scale: 1,
+            tx: 0,
+            ty: 0,
+            dragging: false,
+            startX: 0,
+            startY: 0,
+            origTx: 0,
+            origTy: 0,
+            pinchDist: 0,
+            pinchScale: 1,
+            prevBodyOverflow: '',
+        };
         overlay._cigState = state;
+
+        const syncViewportBox = () => {
+            if (overlay.classList.contains('hidden')) return;
+            const vw = window.visualViewport?.width || window.innerWidth || document.documentElement.clientWidth;
+            const vh = window.visualViewport?.height || window.innerHeight || document.documentElement.clientHeight;
+            overlay.style.setProperty('position', 'fixed', 'important');
+            overlay.style.setProperty('top', '0px', 'important');
+            overlay.style.setProperty('left', '0px', 'important');
+            overlay.style.setProperty('right', '0px', 'important');
+            overlay.style.setProperty('bottom', '0px', 'important');
+            overlay.style.setProperty('width', `${Math.round(vw)}px`, 'important');
+            overlay.style.setProperty('height', `${Math.round(vh)}px`, 'important');
+            overlay.style.setProperty('z-index', '2147483640', 'important');
+        };
+        overlay._cigSyncBox = syncViewportBox;
+        window.addEventListener('resize', syncViewportBox);
+        window.visualViewport?.addEventListener?.('resize', syncViewportBox);
 
         const applyTransform = () => {
             const img = document.getElementById('cig_lightbox_img');
@@ -395,6 +424,7 @@ async function openImageLightbox(url, caption = '') {
         const close = () => {
             overlay.classList.add('hidden');
             state.dragging = false;
+            document.body.style.overflow = state.prevBodyOverflow || '';
         };
 
         overlay.addEventListener('click', e => {
@@ -437,6 +467,41 @@ async function openImageLightbox(url, caption = '') {
                 setScale(state.scale + delta);
             },
             { passive: false },
+        );
+
+        // Two-finger pinch zoom for mobile touchscreens
+        stage?.addEventListener(
+            'touchstart',
+            e => {
+                if (e.touches.length === 2) {
+                    const dx = e.touches[0].clientX - e.touches[1].clientX;
+                    const dy = e.touches[0].clientY - e.touches[1].clientY;
+                    state.pinchDist = Math.hypot(dx, dy);
+                    state.pinchScale = state.scale;
+                    state.dragging = false;
+                }
+            },
+            { passive: true },
+        );
+        stage?.addEventListener(
+            'touchmove',
+            e => {
+                if (e.touches.length === 2 && state.pinchDist > 0) {
+                    e.preventDefault();
+                    const dx = e.touches[0].clientX - e.touches[1].clientX;
+                    const dy = e.touches[0].clientY - e.touches[1].clientY;
+                    const dist = Math.hypot(dx, dy);
+                    setScale(state.pinchScale * (dist / state.pinchDist));
+                }
+            },
+            { passive: false },
+        );
+        stage?.addEventListener(
+            'touchend',
+            e => {
+                if (e.touches.length < 2) state.pinchDist = 0;
+            },
+            { passive: true },
         );
 
         imgEl?.addEventListener('dblclick', e => {
@@ -505,7 +570,9 @@ async function openImageLightbox(url, caption = '') {
         overlay._cigState.tx = 0;
         overlay._cigState.ty = 0;
         overlay._cigState.dragging = false;
+        overlay._cigState.prevBodyOverflow = document.body.style.overflow || '';
     }
+    document.body.style.overflow = 'hidden';
     overlay._cigApply?.();
     if (imgEl) imgEl.src = url;
     if (rawLink) rawLink.href = url;
@@ -514,6 +581,7 @@ async function openImageLightbox(url, caption = '') {
         capEl.classList.toggle('hidden', !caption);
     }
     overlay.classList.remove('hidden');
+    overlay._cigSyncBox?.();
 }
 
 function buildInlineLoadingCardHtml(slotId, label = '正在生成配图...') {
@@ -1612,12 +1680,28 @@ function resetBuiltinSnippetInEditor() {
     }
 }
 
+function formatGalleryTime(ts) {
+    if (!ts) return '';
+    const d = new Date(ts);
+    if (Number.isNaN(d.getTime())) return '';
+    const pad = n => String(n).padStart(2, '0');
+    return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
 function renderGallery() {
     const s = getSettings();
     const grid = document.getElementById('cig_gal_grid');
     const countEl = document.getElementById('cig_gal_count');
     const searchEl = document.getElementById('cig_gal_search');
+    const layoutBar = document.getElementById('cig_gal_layout_bar');
     if (!grid) return;
+
+    const layout = ['grid-2', 'grid-3', 'list'].includes(s.galleryLayout) ? s.galleryLayout : 'grid-2';
+    grid.classList.remove('is-grid-2', 'is-grid-3', 'is-list');
+    grid.classList.add(`is-${layout}`);
+    layoutBar?.querySelectorAll('.cig-gal-layout-btn').forEach(btn => {
+        btn.classList.toggle('active', btn.dataset.galLayout === layout);
+    });
 
     const query = String(searchEl?.value || '').trim().toLowerCase();
     const filtered = s.history.filter(h => {
@@ -1631,37 +1715,55 @@ function renderGallery() {
     if (countEl) countEl.textContent = String(s.history.length);
 
     if (filtered.length === 0) {
-        grid.innerHTML = `<div class="cig-hint" style="padding:24px;text-align:center;grid-column:1/-1;">暂无匹配的生图记录</div>`;
+        grid.innerHTML = `
+            <div class="cig-gal-empty">
+                <i class="fa-regular fa-images"></i>
+                <div>${s.history.length === 0 ? '暂无生图历史记录' : '没有匹配的生图记录'}</div>
+                <div class="cig-hint">${s.history.length === 0 ? '在对话中触发配图或在「生图工坊」生成后会归档在这里' : '请尝试更换搜索关键词'}</div>
+            </div>
+        `;
         return;
     }
 
+    const isList = layout === 'list';
     grid.innerHTML = filtered
-        .map(h => `
+        .map(h => {
+            const timeStr = formatGalleryTime(h.createdAt);
+            const sizeBadge = h.size ? `<span class="cig-gal-size-pill">${escapeHtml(h.size)}</span>` : '';
+            return `
             <div class="cig-gallery-card" data-hist-id="${escapeHtml(h.id)}">
-                <img src="${escapeHtml(h.url)}" alt="${escapeHtml(h.presetName || '')}" loading="lazy" />
+                <div class="cig-gal-thumb-wrap" data-hist-zoom="1" title="点击全屏放大查看">
+                    <img src="${escapeHtml(h.url)}" alt="${escapeHtml(h.presetName || '')}" loading="lazy" />
+                    ${sizeBadge}
+                    <span class="cig-gal-zoom-badge" title="全屏放大"><i class="fa-solid fa-magnifying-glass-plus"></i></span>
+                </div>
                 <div class="cig-gallery-meta">
-                    <div><strong>${escapeHtml(h.presetName || '生图')}</strong> · ${escapeHtml(h.size || '')}</div>
+                    <div class="cig-gal-meta-head">
+                        <span class="cig-gal-source-tag" title="${escapeHtml(h.presetName || '生图')}">${escapeHtml(h.presetName || '生图')}</span>
+                        ${timeStr ? `<span class="cig-gal-time">${escapeHtml(timeStr)}</span>` : ''}
+                    </div>
                     <div class="cig-gallery-prompt" title="${escapeHtml(h.prompt)}">${escapeHtml(h.prompt)}</div>
                     <div class="cig-gallery-actions">
                         <button type="button" class="menu_button cig-btn-sm" data-hist-act="insert" title="插入最新消息">
-                            <i class="fa-solid fa-paper-plane"></i>
+                            <i class="fa-solid fa-paper-plane"></i>${isList ? ' 插入' : ''}
                         </button>
                         <button type="button" class="menu_button cig-btn-sm" data-hist-act="reuse" title="载入工作台重画">
-                            <i class="fa-solid fa-rotate-right"></i>
+                            <i class="fa-solid fa-rotate-right"></i>${isList ? ' 重画' : ''}
                         </button>
                         <button type="button" class="menu_button cig-btn-sm" data-hist-act="copy" title="复制提示词">
-                            <i class="fa-solid fa-copy"></i>
+                            <i class="fa-solid fa-copy"></i>${isList ? ' 复制' : ''}
                         </button>
-                        <button type="button" class="menu_button cig-btn-sm" data-hist-act="download" title="下载">
-                            <i class="fa-solid fa-download"></i>
+                        <button type="button" class="menu_button cig-btn-sm" data-hist-act="download" title="下载图片">
+                            <i class="fa-solid fa-download"></i>${isList ? ' 下载' : ''}
                         </button>
-                        <button type="button" class="menu_button cig-btn-sm" data-hist-act="delete" title="删除">
+                        <button type="button" class="menu_button cig-btn-sm" data-hist-act="delete" title="删除记录">
                             <i class="fa-solid fa-trash"></i>
                         </button>
                     </div>
                 </div>
             </div>
-        `)
+        `;
+        })
         .join('');
 }
 
@@ -2521,6 +2623,15 @@ function bindPanelEvents() {
 
     // ---- Gallery events ----
     document.getElementById('cig_gal_search').addEventListener('input', () => renderGallery());
+    document.getElementById('cig_gal_layout_bar')?.addEventListener('click', e => {
+        const btn = e.target.closest('button[data-gal-layout]');
+        if (!btn) return;
+        const layout = btn.dataset.galLayout;
+        if (!['grid-2', 'grid-3', 'list'].includes(layout)) return;
+        getSettings().galleryLayout = layout;
+        saveSettings();
+        renderGallery();
+    });
     document.getElementById('cig_gal_clear').addEventListener('click', async () => {
         if (!(await askConfirm('清空历史', '确定清空全部生图历史记录吗？'))) return;
         getSettings().history = [];
@@ -2534,7 +2645,7 @@ function bindPanelEvents() {
         const item = s.history.find(x => x.id === card.dataset.histId);
         if (!item) return;
 
-        if (e.target.tagName === 'IMG') {
+        if (e.target.closest('[data-hist-zoom]') || e.target.tagName === 'IMG') {
             await openImageLightbox(item.url, item.prompt);
             return;
         }

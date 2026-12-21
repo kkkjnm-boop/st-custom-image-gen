@@ -662,51 +662,255 @@
     cursor: zoom-in;
 }
 
-/* Embedded Gallery grid */
+/* Redesigned Gallery toolbar & responsive layouts */
+.cig-window .cig-gal-toolbar {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 10px 12px;
+}
+
+.cig-window .cig-gal-layout-bar {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    padding: 3px;
+    border-radius: 999px;
+    background: rgba(0, 0, 0, 0.24);
+    border: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.cig-window .cig-gal-layout-btn {
+    border: none;
+    background: transparent;
+    color: rgba(255, 255, 255, 0.68);
+    font-size: 0.76em;
+    font-weight: 600;
+    padding: 4px 9px;
+    border-radius: 999px;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    transition: background 0.15s ease, color 0.15s ease;
+}
+
+.cig-window .cig-gal-layout-btn:hover {
+    color: #fff;
+    background: rgba(255, 255, 255, 0.08);
+}
+
+.cig-window .cig-gal-layout-btn.active {
+    background: rgba(91, 141, 239, 0.34);
+    color: #fff;
+    box-shadow: 0 2px 8px rgba(91, 141, 239, 0.25);
+}
+
 .cig-window .cig-gallery-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+}
+
+.cig-window .cig-gallery-grid.is-grid-3 {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px;
+}
+
+.cig-window .cig-gallery-grid.is-list {
+    grid-template-columns: 1fr;
     gap: 10px;
 }
 
 .cig-window .cig-gallery-card {
-    border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.15));
-    border-radius: 9px;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 12px;
     overflow: hidden;
-    background: rgba(0, 0, 0, 0.18);
+    background: linear-gradient(180deg, rgba(255, 255, 255, 0.045), rgba(0, 0, 0, 0.22));
     display: flex;
     flex-direction: column;
+    transition: border-color 0.16s ease, transform 0.16s ease, box-shadow 0.16s ease;
 }
 
-.cig-window .cig-gallery-card img {
+.cig-window .cig-gallery-card:hover {
+    border-color: rgba(110, 168, 254, 0.48);
+    box-shadow: 0 8px 22px rgba(0, 0, 0, 0.32);
+}
+
+.cig-window .cig-gal-thumb-wrap {
+    position: relative;
     width: 100%;
-    height: 165px;
-    object-fit: cover;
+    aspect-ratio: 3 / 4;
+    overflow: hidden;
+    background: rgba(0, 0, 0, 0.32);
     cursor: zoom-in;
-    background: rgba(0, 0, 0, 0.25);
+}
+
+.cig-window .cig-gallery-grid.is-grid-3 .cig-gal-thumb-wrap {
+    aspect-ratio: 1 / 1;
+}
+
+.cig-window .cig-gal-thumb-wrap img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    object-position: center top;
+    display: block;
+    transition: transform 0.22s ease;
+    cursor: zoom-in;
+}
+
+.cig-window .cig-gallery-card:hover .cig-gal-thumb-wrap img {
+    transform: scale(1.03);
+}
+
+.cig-window .cig-gal-size-pill {
+    position: absolute;
+    left: 7px;
+    top: 7px;
+    padding: 2px 7px;
+    border-radius: 999px;
+    font-size: 0.7em;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    color: rgba(255, 255, 255, 0.92);
+    background: rgba(10, 14, 22, 0.72);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    backdrop-filter: blur(4px);
+    pointer-events: none;
+}
+
+.cig-window .cig-gal-zoom-badge {
+    position: absolute;
+    right: 7px;
+    top: 7px;
+    width: 28px;
+    height: 28px;
+    border-radius: 50%;
+    border: 1px solid rgba(255, 255, 255, 0.22);
+    background: rgba(12, 16, 26, 0.72);
+    color: #fff;
+    font-size: 12px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: zoom-in;
+    backdrop-filter: blur(4px);
+    transition: background 0.15s ease, transform 0.15s ease;
+}
+
+.cig-window .cig-gal-zoom-badge:hover {
+    background: rgba(91, 141, 239, 0.85);
+    transform: scale(1.08);
 }
 
 .cig-window .cig-gallery-meta {
-    padding: 7px 9px;
+    padding: 9px 10px;
     display: flex;
     flex-direction: column;
-    gap: 5px;
+    gap: 6px;
     font-size: 0.78em;
+    flex: 1 1 auto;
+}
+
+.cig-window .cig-gal-meta-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+}
+
+.cig-window .cig-gal-source-tag {
+    font-weight: 700;
+    color: #dbeafe;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.cig-window .cig-gal-time {
+    font-size: 0.88em;
+    opacity: 0.62;
+    white-space: nowrap;
+    flex-shrink: 0;
 }
 
 .cig-window .cig-gallery-prompt {
-    opacity: 0.85;
+    opacity: 0.82;
     display: -webkit-box;
-    -webkit-line-clamp: 3;
+    -webkit-line-clamp: 2;
     -webkit-box-orient: vertical;
     overflow: hidden;
-    line-height: 1.35;
+    line-height: 1.4;
+    word-break: break-word;
 }
 
 .cig-window .cig-gallery-actions {
+    margin-top: auto;
+    padding-top: 6px;
+    border-top: 1px solid rgba(255, 255, 255, 0.08);
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 4px;
+}
+
+.cig-window .cig-gallery-actions .cig-btn-sm {
+    width: 100%;
+    padding: 5px 0;
+    justify-content: center;
+}
+
+.cig-window .cig-gallery-grid.is-grid-3 .cig-gallery-prompt,
+.cig-window .cig-gallery-grid.is-grid-3 .cig-gal-time {
+    display: none;
+}
+
+.cig-window .cig-gallery-grid.is-grid-3 .cig-gallery-meta {
+    padding: 6px 7px;
+    gap: 5px;
+}
+
+.cig-window .cig-gallery-grid.is-list .cig-gallery-card {
+    flex-direction: row;
+    align-items: stretch;
+}
+
+.cig-window .cig-gallery-grid.is-list .cig-gal-thumb-wrap {
+    width: 112px;
+    min-width: 112px;
+    aspect-ratio: 3 / 4;
+}
+
+.cig-window .cig-gallery-grid.is-list .cig-gallery-prompt {
+    -webkit-line-clamp: 4;
+}
+
+.cig-window .cig-gallery-grid.is-list .cig-gallery-actions {
     display: flex;
     flex-wrap: wrap;
-    gap: 4px;
+    gap: 5px;
+}
+
+.cig-window .cig-gallery-grid.is-list .cig-gallery-actions .cig-btn-sm {
+    width: auto;
+    padding: 4px 9px;
+}
+
+.cig-window .cig-gal-empty {
+    grid-column: 1 / -1;
+    padding: 36px 16px;
+    text-align: center;
+    border: 1px dashed rgba(255, 255, 255, 0.16);
+    border-radius: 12px;
+    color: rgba(255, 255, 255, 0.65);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+}
+
+.cig-window .cig-gal-empty i {
+    font-size: 26px;
+    opacity: 0.5;
 }
 
 /* Inline card wrapper inside chat messages (supports both raw .cig-* and SillyTavern DOMPurify .custom-cig-*) */
@@ -861,18 +1065,29 @@
 
 /* Fullscreen zoomable image lightbox overlay */
 .cig-lightbox {
-    position: fixed;
-    inset: 0;
-    z-index: 2147483640;
-    background: rgba(8, 10, 16, 0.94);
+    position: fixed !important;
+    top: 0 !important;
+    left: 0 !important;
+    right: 0 !important;
+    bottom: 0 !important;
+    width: 100vw !important;
+    height: 100vh !important;
+    height: 100dvh !important;
+    max-width: none !important;
+    max-height: none !important;
+    margin: 0 !important;
+    box-sizing: border-box !important;
+    z-index: 2147483640 !important;
+    background: rgba(8, 10, 16, 0.95) !important;
     backdrop-filter: blur(8px);
     -webkit-backdrop-filter: blur(8px);
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    padding: 58px 20px 20px;
+    display: flex !important;
+    flex-direction: column !important;
+    align-items: center !important;
+    justify-content: center !important;
+    padding: 60px 14px 16px !important;
     user-select: none;
+    overflow: hidden !important;
 }
 
 .cig-lightbox.hidden,
@@ -881,28 +1096,28 @@
 }
 
 .cig-lightbox-toolbar {
-    position: fixed;
-    top: 14px;
-    left: 50%;
-    transform: translateX(-50%);
-    z-index: 2;
-    display: inline-flex;
-    align-items: center;
+    position: fixed !important;
+    top: 12px !important;
+    left: 50% !important;
+    transform: translateX(-50%) !important;
+    z-index: 5 !important;
+    display: inline-flex !important;
+    align-items: center !important;
     gap: 6px;
     padding: 5px 8px;
     border-radius: 999px;
-    background: rgba(18, 22, 34, 0.86);
-    border: 1px solid rgba(255, 255, 255, 0.16);
-    box-shadow: 0 8px 28px rgba(0, 0, 0, 0.45);
+    background: rgba(18, 22, 34, 0.9);
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    box-shadow: 0 8px 28px rgba(0, 0, 0, 0.5);
     backdrop-filter: blur(8px);
 }
 
 .cig-lb-btn {
-    min-width: 32px;
-    height: 32px;
+    min-width: 34px;
+    height: 34px;
     padding: 0 9px;
     border-radius: 999px;
-    border: 1px solid rgba(255, 255, 255, 0.12);
+    border: 1px solid rgba(255, 255, 255, 0.14);
     background: rgba(255, 255, 255, 0.08);
     color: #eef3ff;
     font-size: 13px;
@@ -932,26 +1147,32 @@
 }
 
 .cig-lightbox-stage {
-    flex: 1 1 auto;
-    width: 100%;
-    min-height: 0;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    overflow: hidden;
+    flex: 1 1 0% !important;
+    width: 100% !important;
+    min-height: 200px !important;
+    display: flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    overflow: hidden !important;
     cursor: zoom-out;
 }
 
 .cig-lightbox-img {
-    max-width: 94vw;
-    max-height: 82vh;
-    object-fit: contain;
+    display: block !important;
+    max-width: 94vw !important;
+    max-height: calc(100vh - 140px) !important;
+    max-height: calc(100dvh - 140px) !important;
+    width: auto !important;
+    height: auto !important;
+    object-fit: contain !important;
     border-radius: 10px;
     box-shadow: 0 18px 50px rgba(0, 0, 0, 0.65);
     cursor: zoom-in;
     transform-origin: center center;
     transition: transform 0.14s ease-out;
     touch-action: none;
+    opacity: 1 !important;
+    visibility: visible !important;
 }
 
 .cig-lightbox-img.is-zoomed {
@@ -964,8 +1185,9 @@
 }
 
 .cig-lightbox-cap {
+    flex: 0 0 auto !important;
     margin-top: 10px;
-    max-width: min(92vw, 760px);
+    max-width: min(94vw, 760px);
     max-height: 11vh;
     overflow-y: auto;
     font-size: 0.84em;
