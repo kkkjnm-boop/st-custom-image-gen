@@ -838,6 +838,30 @@
     white-space: nowrap;
 }
 
+.cig-window .cig-count-pill-sub {
+    background: rgba(255, 255, 255, 0.06);
+    border-color: rgba(255, 255, 255, 0.16);
+}
+
+.cig-window .cig-lib-stats {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+}
+
+.cig-window .cig-snippet-tok {
+    font-size: 0.71em;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    padding: 1px 6px;
+    border-radius: 999px;
+    background: rgba(91, 141, 239, 0.14);
+    border: 1px solid rgba(91, 141, 239, 0.3);
+    opacity: 0.9;
+    white-space: nowrap;
+    flex-shrink: 0;
+}
+
 .cig-window .cig-btn-accent {
     background: rgba(91, 141, 239, 0.24) !important;
     border-color: var(--cig-accent-border) !important;

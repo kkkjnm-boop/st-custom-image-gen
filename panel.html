@@ -16,7 +16,7 @@
         <div class="cig-win-title">
             <span class="cig-logo-dot"><i class="fa-solid fa-paintbrush"></i></span>
             <span>生图助手</span>
-            <span class="cig-ver-pill">v1.6.0</span>
+            <span class="cig-ver-pill">v1.6.1</span>
             <span id="cig_win_status_pill" class="cig-status-pill hidden"></span>
         </div>
         <div class="cig-win-controls">
@@ -307,7 +307,11 @@
                         <span class="cig-switch-track"></span>
                         <span><b>启用提示词库发给识图 AI</b></span>
                     </label>
-                    <span class="cig-count-pill">已启用 <b id="cig_snippet_enabled_count">0</b> / 共 <b id="cig_snippet_count">0</b> 条</span>
+                    <div class="cig-lib-stats">
+                        <span class="cig-count-pill">已启用 <b id="cig_snippet_enabled_count">0</b> / 共 <b id="cig_snippet_count">0</b> 条</span>
+                        <span class="cig-count-pill cig-count-pill-sub" title="所有已启用词条的预估 Token 总和（按中英混合分词估算）">已启总计 ≈ <b id="cig_snippet_enabled_tokens">0</b> tok</span>
+                        <span class="cig-count-pill" title="单次发给识图 AI 的预估 Token 上限（核心规则与词库常驻 + 按正文按需命中最多 2 组动漫 Tag 与 2 条示例，受 7800 字符预算限制）">单次发送 ≤ <b id="cig_snippet_inject_tokens">0</b> tok</span>
+                    </div>
                 </div>
                 <span class="cig-hint">提示词库专供识图 AI 自动参考与按需匹配（不可手动点选填入）；只需勾选下方开关控制哪些规则、官方词库或动漫角色 Tag 发给识图 AI。</span>
             </div>

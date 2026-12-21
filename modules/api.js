@@ -1104,6 +1104,98 @@ export function formatPromptLibraryForLLM(selectedSnippets = []) {
 }
 
 /**
+ * Estimate LLM token count for mixed CJK + English/punctuation text.
+ * Calibrated for modern tokenizers (GPT-4o / Qwen / DeepSeek / Claude / Gemini).
+ * @param {string} text
+ * @returns {number}
+ */
+export function estimateTokenCount(text) {
+    const str = String(text || '').trim();
+    if (!str) return 0;
+    const cjkMatches = str.match(/[\u3000-\u303f\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uff00-\uffef]/g);
+    const cjkCount = cjkMatches ? cjkMatches.length : 0;
+    const otherCount = Math.max(0, str.length - cjkCount);
+    return Math.max(1, Math.ceil(cjkCount * 0.75 + otherCount / 3.8));
+}
+
+/**
+ * Compute token statistics for the enabled Prompt Library entries:
+ * - enabledTotalTokens: sum of all enabled snippets
+ * - coreTokens: enabled core rules + vocab (always injected)
+ * - maxInjectTokens: realistic upper bound injected into a single Prompt AI call under maxChars budget
+ * @param {Array<object>} snippets
+ * @param {{ maxChars?: number, maxExamples?: number, maxAnimeGroups?: number }} [options]
+ * @returns {{ enabledCount: number, totalCount: number, enabledTotalTokens: number, coreTokens: number, maxInjectTokens: number }}
+ */
+export function computePromptLibraryTokenStats(snippets = [], {
+    maxChars = 7800,
+    maxExamples = 2,
+    maxAnimeGroups = 2,
+} = {}) {
+    if (!Array.isArray(snippets) || snippets.length === 0) {
+        return { enabledCount: 0, totalCount: 0, enabledTotalTokens: 0, coreTokens: 0, maxInjectTokens: 0 };
+    }
+    const enabled = snippets.filter(s => s && s.enabled !== false && typeof s.prompt === 'string' && s.prompt.trim());
+    const entryMeta = enabled.map(item => {
+        const formatted = `[${item.category || '词库'}] ${item.title || '参考条目'}\n${item.prompt.trim()}`;
+        return {
+            item,
+            chars: String(item.title || '').length + String(item.prompt || '').length + 24,
+            tokens: estimateTokenCount(formatted),
+        };
+    });
+
+    const enabledTotalTokens = entryMeta.reduce((sum, x) => sum + x.tokens, 0);
+    const coreEntries = entryMeta.filter(x => x.item.kind === 'rule' || x.item.kind === 'vocab');
+    const animeEntries = entryMeta
+        .filter(x => x.item.kind === 'anime_tags')
+        .sort((a, b) => b.tokens - a.tokens);
+    const otherEntries = entryMeta
+        .filter(x => x.item.kind !== 'rule' && x.item.kind !== 'vocab' && x.item.kind !== 'anime_tags')
+        .sort((a, b) => b.tokens - a.tokens);
+
+    let usedChars = 0;
+    let coreTokens = 0;
+    let maxInjectTokens = 0;
+
+    for (const x of coreEntries) {
+        if (usedChars + x.chars <= maxChars || maxInjectTokens === 0) {
+            usedChars += x.chars;
+            coreTokens += x.tokens;
+            maxInjectTokens += x.tokens;
+        }
+    }
+
+    let animeCnt = 0;
+    for (const x of animeEntries) {
+        if (animeCnt >= maxAnimeGroups) break;
+        if (usedChars + x.chars <= maxChars) {
+            usedChars += x.chars;
+            maxInjectTokens += x.tokens;
+            animeCnt++;
+        }
+    }
+
+    let exCnt = 0;
+    for (const x of otherEntries) {
+        if (exCnt >= maxExamples) break;
+        if (usedChars + x.chars <= maxChars) {
+            usedChars += x.chars;
+            maxInjectTokens += x.tokens;
+            exCnt++;
+        }
+    }
+
+    return {
+        enabledCount: enabled.length,
+        totalCount: snippets.length,
+        enabledTotalTokens,
+        coreTokens,
+        maxInjectTokens,
+    };
+}
+
+/**
  * Use the configured prompt API (standalone or ST) to analyze story prose + character profiles
  * + official MOSS & anime tag prompt library and produce a ready-to-use image generation prompt (<= 2000 chars).
  * @param {object} params
