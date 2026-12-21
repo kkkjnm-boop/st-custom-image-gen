@@ -13,6 +13,18 @@ export function alignTo16(value, fallback = 1024) {
 }
 
 /**
+ * Clamp/round dimension to a positive multiple of 64 (recommended for NovelAI).
+ * @param {number|string} value
+ * @param {number} fallback
+ * @returns {number}
+ */
+export function alignTo64(value, fallback = 1024) {
+    const n = Number(value);
+    if (!Number.isFinite(n) || n <= 0) return fallback;
+    return Math.max(64, Math.round(n / 64) * 64);
+}
+
+/**
  * Parse a "WxH" size string.
  * @param {string} sizeStr
  * @param {number} fallbackW

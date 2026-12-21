@@ -16,7 +16,7 @@
         <div class="cig-win-title">
             <span class="cig-logo-dot"><i class="fa-solid fa-paintbrush"></i></span>
             <span>生图助手</span>
-            <span class="cig-hint" style="font-weight:400;opacity:0.65;">v1.2.2</span>
+            <span class="cig-hint" style="font-weight:400;opacity:0.65;">v1.3.0</span>
             <span id="cig_win_status_pill" class="cig-status-pill hidden"></span>
         </div>
         <div class="cig-win-controls">
@@ -172,6 +172,18 @@
                 </button>
             </div>
 
+            <div class="cig-subbox cig-compact-box">
+                <label class="checkbox_label" for="cig_char_auto_maintain">
+                    <input id="cig_char_auto_maintain" type="checkbox" />
+                    <span>由「识图词 API」自动建档与更新外貌 / 外观 / 穿搭（切换角色卡自动建档，遇换装自动新增穿搭）</span>
+                </label>
+                <label class="checkbox_label" for="cig_char_auto_every">
+                    <input id="cig_char_auto_every" type="checkbox" />
+                    <span>每条 AI 回复均检测更新（关闭时仅在出现生图标记或换装/外貌描写时触发）</span>
+                </label>
+                <div id="cig_char_auto_status" class="cig-hint">自动建档已就绪</div>
+            </div>
+
             <div class="cig-row cig-row-wrap">
                 <button id="cig_char_from_card_btn" type="button" class="menu_button cig-btn-sm" title="读取当前酒馆角色卡，并用插件提示词 API 提炼外貌/外观/衣服">
                     <i class="fa-solid fa-id-card"></i> 从当前角色卡提取
@@ -190,7 +202,7 @@
 
             <div id="cig_char_empty" class="cig-empty-card hidden">
                 <i class="fa-solid fa-user-plus"></i>
-                <div>还没有角色档案。点击上方 <b>+</b> 新建，或直接点 <b>「从当前角色卡提取」</b> 自动记录角色的外貌、外观特征与衣服。</div>
+                <div>还没有角色档案。配置「识图词 API」后，打开角色卡将<b>自动建档</b>；也可点击上方 <b>「从当前角色卡提取」</b> 或 <b>+</b> 手动微调。</div>
             </div>
 
             <div id="cig_char_editor" class="cig-char-editor">
@@ -566,11 +578,19 @@
                     </button>
                 </div>
 
+                <div class="cig-row cig-row-between cig-row-wrap">
+                    <span class="cig-hint">支持 OpenAI / MOSS-Image、SD WebUI、<b>NovelAI</b> 与自定义 JSON</span>
+                    <button id="cig_api_add_novelai" type="button" class="menu_button cig-btn-sm" title="一键新建一份 NovelAI V4.5 / V5 / V3 预设配置">
+                        <i class="fa-solid fa-plus"></i> 快捷添加 NovelAI
+                    </button>
+                </div>
+
                 <label class="cig-field">
                     <span>协议类型</span>
                     <select id="cig_api_type" class="text_pole">
                         <option value="openai">OpenAI 兼容（MOSS-Image MOSI API / SiliconFlow / 中转站）</option>
                         <option value="sdwebui">SD WebUI / Forge（/sdapi/v1/txt2img）</option>
+                        <option value="novelai">NovelAI（V3 / V4 / V4.5 / V5，ZIP 自动解包）</option>
                         <option value="custom">自定义 JSON 请求模板</option>
                     </select>
                 </label>
@@ -581,9 +601,9 @@
                 </label>
 
                 <div class="cig-field">
-                    <span>API Key</span>
+                    <span id="cig_api_key_label">API Key</span>
                     <div class="cig-row">
-                        <input id="cig_api_key" type="password" class="text_pole flex1" placeholder="sk-..." autocomplete="off" />
+                        <input id="cig_api_key" type="password" class="text_pole flex1" placeholder="sk-... 或 NovelAI pst-..." autocomplete="off" />
                         <button id="cig_api_key_toggle" type="button" class="menu_button menu_button_icon" title="显示/隐藏 Key">
                             <i class="fa-solid fa-eye"></i>
                         </button>
@@ -593,7 +613,17 @@
                 <div class="cig-grid-2">
                     <label class="cig-field">
                         <span>模型名称 (model)</span>
-                        <input id="cig_api_model" type="text" class="text_pole" placeholder="moss-image-sft-1.0" />
+                        <input id="cig_api_model" type="text" class="text_pole" list="cig_api_model_list" placeholder="moss-image-sft-1.0" />
+                        <datalist id="cig_api_model_list">
+                            <option value="moss-image-sft-1.0"></option>
+                            <option value="nai-diffusion-4-5-full"></option>
+                            <option value="nai-diffusion-4-5-curated"></option>
+                            <option value="nai-diffusion-5-full"></option>
+                            <option value="nai-diffusion-4-full"></option>
+                            <option value="nai-diffusion-4-curated-preview"></option>
+                            <option value="nai-diffusion-3"></option>
+                            <option value="nai-diffusion-furry-3"></option>
+                        </datalist>
                     </label>
                     <label class="cig-field">
                         <span>返回格式</span>
@@ -603,6 +633,47 @@
                             <option value="">不传该字段</option>
                         </select>
                     </label>
+                </div>
+
+                <div id="cig_novelai_block" class="cig-subbox hidden">
+                    <div class="cig-subbox-title"><i class="fa-solid fa-sparkles"></i> NovelAI 专属参数</div>
+                    <div class="cig-grid-2">
+                        <label class="cig-field">
+                            <span>噪声调度 (noise_schedule)</span>
+                            <select id="cig_nai_noise_schedule" class="text_pole">
+                                <option value="karras">karras（推荐）</option>
+                                <option value="native">native</option>
+                                <option value="exponential">exponential</option>
+                                <option value="polyexponential">polyexponential</option>
+                            </select>
+                        </label>
+                        <label class="cig-field">
+                            <span>UC 预设 (ucPreset)</span>
+                            <select id="cig_nai_uc_preset" class="text_pole">
+                                <option value="3">3 - None（仅用自身负面词）</option>
+                                <option value="0">0 - Heavy</option>
+                                <option value="1">1 - Light</option>
+                                <option value="2">2 - Human Focus</option>
+                            </select>
+                        </label>
+                    </div>
+                    <div class="cig-row cig-row-wrap">
+                        <label class="checkbox_label" for="cig_nai_quality_toggle">
+                            <input id="cig_nai_quality_toggle" type="checkbox" />
+                            <span>附加官方质量词 (qualityToggle)</span>
+                        </label>
+                        <label class="checkbox_label" for="cig_nai_sm">
+                            <input id="cig_nai_sm" type="checkbox" />
+                            <span>SMEA（仅 V3）</span>
+                        </label>
+                        <label class="checkbox_label" for="cig_nai_sm_dyn">
+                            <input id="cig_nai_sm_dyn" type="checkbox" />
+                            <span>SMEA DYN（仅 V3）</span>
+                        </label>
+                    </div>
+                    <div class="cig-hint">
+                        尺寸自动对齐为 64 倍数；Opus 免费档需 ≤ 1048576 像素（如 832×1216）、steps ≤ 28、n=1。若浏览器跨域拦截 <code>image.novelai.net</code>，请勾选下方 <b>经由酒馆 CORS 代理请求 (/proxy/)</b>。
+                    </div>
                 </div>
 
                 <div class="cig-grid-3">
@@ -638,7 +709,18 @@
                 <div class="cig-grid-2">
                     <label class="cig-field">
                         <span>采样器 (sampler)</span>
-                        <input id="cig_api_sampler" type="text" class="text_pole" placeholder="Euler" />
+                        <input id="cig_api_sampler" type="text" class="text_pole" list="cig_api_sampler_list" placeholder="Euler / k_euler_ancestral" />
+                        <datalist id="cig_api_sampler_list">
+                            <option value="k_euler_ancestral"></option>
+                            <option value="k_euler"></option>
+                            <option value="k_dpmpp_2s_ancestral"></option>
+                            <option value="k_dpmpp_2m"></option>
+                            <option value="k_dpmpp_2m_sde"></option>
+                            <option value="k_dpmpp_sde"></option>
+                            <option value="ddim_v3"></option>
+                            <option value="Euler"></option>
+                            <option value="Euler a"></option>
+                        </datalist>
                     </label>
                     <label class="cig-field">
                         <span>超时时间 (秒)</span>

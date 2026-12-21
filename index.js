@@ -17,6 +17,7 @@ import {
 } from './modules/defaults.js';
 import {
     alignTo16,
+    alignTo64,
     extractContextAroundMarker,
     findImageMarkers,
     parseExternalPromptInput,
@@ -24,10 +25,12 @@ import {
     replaceMarkerRange,
 } from './modules/parsers.js';
 import {
+    applyExtractedCharacterUpdate,
     collectCharacterNegativeHints,
     createCharacterProfile,
     formatCharacterProfilesForLLM,
     getActiveOutfitText,
+    looksLikeAppearanceUpdate,
     matchCharacterProfiles,
 } from './modules/characters.js';
 import {
@@ -40,7 +43,7 @@ import {
 } from './modules/api.js';
 
 const INJECT_PROMPT_KEY = 'cig_auto_tag_inject';
-const EXT_VERSION = '1.2.2';
+const EXT_VERSION = '1.3.0';
 const FAB_ICON_SVG = `<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18.37 2.63 14 7l-1.59-1.59a2 2 0 0 0-2.82 0L8 7l9 9 1.59-1.59a2 2 0 0 0 0-2.82L17 10l4.37-4.37a2.12 2.12 0 1 0-3-3Z"/><path d="M9 8c-2 3-4 3.5-7 4l8 10c2-1 6-5 6-7"/><path d="M14.5 17.5 4.5 15"/></svg>`;
 
 let initialized = false;
@@ -50,7 +53,10 @@ let isGenerating = false;
 let unseenCount = 0;
 let activeCharacterId = '';
 let selectedStudioCharIds = new Set();
+let lastCharAutoStatus = '';
 const processingMessages = new Set();
+const updatingCharMessages = new Set();
+const autoExtractingCards = new Set();
 
 function getCtx() {
     return globalThis.SillyTavern?.getContext?.() || null;
@@ -645,12 +651,49 @@ function applyPresetDefaultsToStudio(preset) {
     }
 }
 
+function isPromptApiConfigured(s = getSettings()) {
+    const papi = s?.promptApi || DEFAULT_PROMPT_API;
+    const mode = papi.mode || PROMPT_API_MODES.STANDALONE;
+    if (mode === PROMPT_API_MODES.SILLYTAVERN) {
+        const ctx = getCtx();
+        return Boolean(typeof ctx?.generateRaw === 'function' || typeof ctx?.generateQuietPrompt === 'function');
+    }
+    const baseUrl = String(papi.baseUrl || '').trim();
+    if (!baseUrl) return false;
+    const apiKey = String(papi.apiKey || '').trim();
+    if (apiKey) return true;
+    // Allow keyless local endpoints (Ollama / LM Studio / LocalAI)
+    return /^https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|192\.168\.|10\.)/i.test(baseUrl);
+}
+
+function updateCharAutoStatus(text = '') {
+    if (text) lastCharAutoStatus = text;
+    const el = document.getElementById('cig_char_auto_status');
+    if (!el) return;
+    const s = getSettings();
+    if (!s.autoMaintainCharacterProfiles) {
+        el.textContent = '已暂停自动建档与更新（仍可点击上方按钮手动触发）';
+        return;
+    }
+    if (!isPromptApiConfigured(s)) {
+        el.textContent = '等待配置「设置 → 识图词 API」（填入 Key 或切换为复用酒馆主 LLM 后自动生效）';
+        return;
+    }
+    el.textContent = lastCharAutoStatus || '自动建档已启用：打开角色卡自动建档，遇到标记或换装自动更新';
+}
+
 function renderCharactersPanel() {
     const s = getSettings();
     const sel = document.getElementById('cig_char_select');
     const emptyEl = document.getElementById('cig_char_empty');
     const editorEl = document.getElementById('cig_char_editor');
     if (!sel || !emptyEl || !editorEl) return;
+
+    const autoMaintainEl = document.getElementById('cig_char_auto_maintain');
+    if (autoMaintainEl) autoMaintainEl.checked = Boolean(s.autoMaintainCharacterProfiles);
+    const autoEveryEl = document.getElementById('cig_char_auto_every');
+    if (autoEveryEl) autoEveryEl.checked = Boolean(s.autoUpdateCharOnEveryReply);
+    updateCharAutoStatus();
 
     if (!s.characterProfiles.length) {
         sel.innerHTML = `<option value="">（暂无角色档案）</option>`;
@@ -712,6 +755,28 @@ function renderOutfitsSubpanel(charProfile) {
     charProfile.outfit = activeOutfit?.description || '';
 }
 
+function syncApiProtocolUI(type) {
+    const isCustom = type === API_TYPES.CUSTOM;
+    const isNovelAI = type === API_TYPES.NOVELAI;
+    document.getElementById('cig_custom_protocol_block')?.classList.toggle('hidden', !isCustom);
+    document.getElementById('cig_novelai_block')?.classList.toggle('hidden', !isNovelAI);
+
+    const keyLabel = document.getElementById('cig_api_key_label');
+    if (keyLabel) keyLabel.textContent = isNovelAI ? 'NovelAI Persistent API Token (pst-...)' : 'API Key';
+
+    const urlEl = document.getElementById('cig_api_url');
+    if (urlEl) {
+        urlEl.placeholder = isNovelAI
+            ? 'https://image.novelai.net/ai/generate-image'
+            : (type === API_TYPES.SD_WEBUI ? 'http://127.0.0.1:7860/sdapi/v1/txt2img' : 'https://api.mosi.ai/v1/images/generations');
+    }
+
+    const modelEl = document.getElementById('cig_api_model');
+    if (modelEl) {
+        modelEl.placeholder = isNovelAI ? 'nai-diffusion-4-5-full' : 'moss-image-sft-1.0';
+    }
+}
+
 function renderApiPanel() {
     const s = getSettings();
     const sel = document.getElementById('cig_api_profile_select');
@@ -724,7 +789,8 @@ function renderApiPanel() {
     s.activeApiProfileId = active.id;
     sel.value = active.id;
 
-    document.getElementById('cig_api_type').value = active.type || API_TYPES.OPENAI;
+    const type = active.type || API_TYPES.OPENAI;
+    document.getElementById('cig_api_type').value = type;
     document.getElementById('cig_api_url').value = active.baseUrl || '';
     document.getElementById('cig_api_key').value = active.apiKey || '';
     document.getElementById('cig_api_model').value = active.model || '';
@@ -744,7 +810,18 @@ function renderApiPanel() {
     document.getElementById('cig_api_extra_json').value = active.extraParamsJson || '{}';
     document.getElementById('cig_api_proxy').checked = Boolean(active.useCorsProxy);
 
-    document.getElementById('cig_custom_protocol_block')?.classList.toggle('hidden', active.type !== API_TYPES.CUSTOM);
+    const naiSchedule = document.getElementById('cig_nai_noise_schedule');
+    if (naiSchedule) naiSchedule.value = active.noiseSchedule || 'karras';
+    const naiUc = document.getElementById('cig_nai_uc_preset');
+    if (naiUc) naiUc.value = String(Number.isFinite(Number(active.ucPreset)) ? Number(active.ucPreset) : 3);
+    const naiQuality = document.getElementById('cig_nai_quality_toggle');
+    if (naiQuality) naiQuality.checked = Boolean(active.qualityToggle);
+    const naiSm = document.getElementById('cig_nai_sm');
+    if (naiSm) naiSm.checked = Boolean(active.sm);
+    const naiSmDyn = document.getElementById('cig_nai_sm_dyn');
+    if (naiSmDyn) naiSmDyn.checked = Boolean(active.smDyn);
+
+    syncApiProtocolUI(type);
     syncStudioDropdowns();
 }
 
@@ -1099,9 +1176,206 @@ function getHintNamesFromContext(message) {
     return [...new Set(names.filter(Boolean))];
 }
 
+function buildCardSourceText(card) {
+    if (!card) return '';
+    return [
+        `角色名：${card.name || ''}`,
+        card.description ? `描述：${card.description}` : '',
+        card.personality ? `性格与设定：${card.personality}` : '',
+        card.first_mes ? `开场白：${String(card.first_mes).slice(0, 800)}` : '',
+    ].filter(Boolean).join('\n\n');
+}
+
+function getCurrentSingleCard() {
+    const ctx = getCtx();
+    if (!ctx || ctx.groupId) return null;
+    const card = ctx.characters?.[ctx.characterId];
+    return card?.name ? card : null;
+}
+
+function findProfileByName(profiles, name) {
+    const target = String(name || '').trim().toLowerCase();
+    if (!target || !Array.isArray(profiles)) return null;
+    return profiles.find(p => String(p?.name || '').trim().toLowerCase() === target) || null;
+}
+
+function formatNowShort() {
+    const d = new Date();
+    const pad = n => String(n).padStart(2, '0');
+    return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+/**
+ * Automatically extract a character profile from the active single-character card
+ * if no matching profile exists yet and the prompt API is configured.
+ */
+async function autoMaintainCharacterFromCard({ silentIfUnconfigured = true } = {}) {
+    const s = getSettings();
+    if (!s.enabled || !s.autoMaintainCharacterProfiles) return null;
+    if (!isPromptApiConfigured(s)) {
+        if (!silentIfUnconfigured) {
+            notify('warning', '请先在「设置 → 识图词 API」配置好 Key 或切换为复用酒馆主 LLM');
+        }
+        return null;
+    }
+
+    const card = getCurrentSingleCard();
+    if (!card) return null;
+
+    const existing = findProfileByName(s.characterProfiles, card.name)
+        || matchCharacterProfiles(s.characterProfiles, '', [card.name])[0];
+    if (existing) return existing;
+
+    const cardKey = String(card.avatar || card.name);
+    if (autoExtractingCards.has(cardKey)) return null;
+    autoExtractingCards.add(cardKey);
+
+    try {
+        const sourceText = buildCardSourceText(card);
+        if (!sourceText.trim()) return null;
+
+        updateCharAutoStatus(`正在自动从角色卡「${card.name}」提取外貌与穿搭...`);
+        const extracted = await extractCharacterProfileWithLLM({
+            promptApi: s.promptApi,
+            sourceText,
+            targetName: card.name,
+        });
+        // Re-check in case user created it while awaiting LLM
+        const recheck = findProfileByName(s.characterProfiles, card.name);
+        if (recheck) return recheck;
+
+        const profile = createCharacterProfile({
+            name: extracted.name || card.name,
+            appearance: extracted.appearance || '',
+            features: extracted.features || '',
+            outfit: extracted.outfit || '',
+            negativeHints: extracted.negativeHints || '',
+            outfits: extracted.outfit
+                ? [{ id: makeId('outfit'), name: extracted.outfitName || '默认穿搭', description: extracted.outfit }]
+                : [],
+        });
+        s.characterProfiles.push(profile);
+        if (!activeCharacterId) activeCharacterId = profile.id;
+        saveSettings();
+        renderCharactersPanel();
+        updateCharAutoStatus(`已于 ${formatNowShort()} 自动建档「${profile.name}」`);
+        notify('info', `识图词 API 已自动为「${profile.name}」建立外貌与穿搭档案`);
+        return profile;
+    } catch (err) {
+        console.warn('[CustomImageGen] 自动从角色卡建档失败：', err);
+        updateCharAutoStatus(`自动建档失败：${err.message}`);
+        return null;
+    } finally {
+        autoExtractingCards.delete(cardKey);
+    }
+}
+
+/**
+ * Automatically create/update matched character profiles from an AI message using the prompt API.
+ */
+async function autoUpdateCharactersFromMessage(messageIndex, message, { force = false, reason = 'auto' } = {}) {
+    const s = getSettings();
+    if (!force && (!s.enabled || !s.autoMaintainCharacterProfiles)) return false;
+    if (!message || message.is_user || !message.mes) return false;
+    if (!isPromptApiConfigured(s)) return false;
+
+    const cleanText = String(message.mes)
+        .replace(/!\[[^\]]*\]\([^)]+\)/g, '')
+        .replace(/<[^>]+>/g, '')
+        .trim();
+    if (!cleanText || cleanText.length < 15) return false;
+
+    const lockKey = `${messageIndex}`;
+    if (updatingCharMessages.has(lockKey)) return false;
+    updatingCharMessages.add(lockKey);
+
+    try {
+        const hintNames = getHintNamesFromContext(message);
+        let targets = matchCharacterProfiles(s.characterProfiles, cleanText, hintNames).slice(0, 2);
+
+        // If no existing profile matches and we're in a single-character card chat, create one first
+        if (targets.length === 0) {
+            const card = getCurrentSingleCard();
+            if (card) {
+                const created = await autoMaintainCharacterFromCard({ silentIfUnconfigured: true });
+                if (created) {
+                    targets = [created];
+                } else {
+                    const sourceText = `${buildCardSourceText(card)}\n\n【最新剧情正文】\n${cleanText.slice(0, 2400)}`;
+                    const extracted = await extractCharacterProfileWithLLM({
+                        promptApi: s.promptApi,
+                        sourceText,
+                        targetName: card.name,
+                    });
+                    const profile = createCharacterProfile({
+                        name: extracted.name || card.name,
+                        appearance: extracted.appearance || '',
+                        features: extracted.features || '',
+                        outfit: extracted.outfit || '',
+                        negativeHints: extracted.negativeHints || '',
+                        outfits: extracted.outfit
+                            ? [{ id: makeId('outfit'), name: extracted.outfitName || '默认穿搭', description: extracted.outfit }]
+                            : [],
+                    });
+                    s.characterProfiles.push(profile);
+                    if (!activeCharacterId) activeCharacterId = profile.id;
+                    saveSettings();
+                    renderCharactersPanel();
+                    updateCharAutoStatus(`已于 ${formatNowShort()} 自动建档「${profile.name}」`);
+                    return true;
+                }
+            }
+        }
+
+        if (targets.length === 0) return false;
+
+        let anyChanged = false;
+        const summaryParts = [];
+        for (const profile of targets) {
+            const extracted = await extractCharacterProfileWithLLM({
+                promptApi: s.promptApi,
+                sourceText: cleanText.slice(0, 3200),
+                targetName: profile.name,
+                existingProfile: profile,
+            });
+            const res = applyExtractedCharacterUpdate(profile, extracted, {
+                createNewOnChange: true,
+                forceUpdateOutfit: reason === 'manual',
+            });
+            if (res.changed) {
+                anyChanged = true;
+                if (res.outfitAdded) {
+                    summaryParts.push(`「${profile.name}」新增穿搭`);
+                } else if (res.outfitSwitched) {
+                    summaryParts.push(`「${profile.name}」切换穿搭`);
+                } else {
+                    summaryParts.push(`「${profile.name}」更新外貌/穿搭`);
+                }
+            }
+        }
+
+        if (anyChanged) {
+            saveSettings();
+            renderCharactersPanel();
+            const summary = summaryParts.join('、');
+            updateCharAutoStatus(`已于 ${formatNowShort()} 自动维护：${summary}`);
+            notify('info', `角色档案已自动更新：${summary}`);
+        } else {
+            updateCharAutoStatus(`已于 ${formatNowShort()} 检测正文，外貌与穿搭无新变化`);
+        }
+        return anyChanged;
+    } catch (err) {
+        console.warn('[CustomImageGen] 自动更新角色档案失败：', err);
+        updateCharAutoStatus(`自动更新失败：${err.message}`);
+        return false;
+    } finally {
+        updatingCharMessages.delete(lockKey);
+    }
+}
+
 /**
  * Core automated pipeline:
- * Detect unique markers in message -> extract surrounding prose -> match character appearance/outfit
+ * Detect unique markers in message -> extract surrounding prose -> auto-update character profile
  * -> call plugin prompt LLM API -> call image generation API -> replace marker in-place inside prose.
  * @param {number} messageIndex
  * @param {{ forceManual?: boolean }} [opts]
@@ -1130,10 +1404,26 @@ async function processMessageMarkers(messageIndex, opts = {}) {
     const totalToProcess = Math.min(initialMarkers.length, maxCount);
     const profile = getActiveApiProfile();
     const preset = getActivePreset();
-    const sz = parseSize(preset.recommendedSize, profile.width, profile.height);
+    const rawSz = parseSize(preset.recommendedSize, profile.width, profile.height);
+    const sz = profile.type === API_TYPES.NOVELAI
+        ? { width: alignTo64(rawSz.width, 832), height: alignTo64(rawSz.height, 1216) }
+        : rawSz;
     let generatedCount = 0;
 
     try {
+        // Before crafting image prompts, let the prompt API auto-update/create character profile if relevant
+        if (s.autoMaintainCharacterProfiles && isPromptApiConfigured(s)) {
+            const hasMatchingChar = matchCharacterProfiles(
+                s.characterProfiles,
+                message.mes,
+                getHintNamesFromContext(message),
+            ).length > 0;
+            if (!hasMatchingChar || s.autoUpdateCharOnEveryReply || looksLikeAppearanceUpdate(message.mes)) {
+                updateFloatingIndicators('更新角色档案...');
+                await autoUpdateCharactersFromMessage(messageIndex, message, { reason: 'marker' });
+            }
+        }
+
         for (let i = 0; i < totalToProcess; i++) {
             const currentMarkers = findImageMarkers(message.mes, markerToken);
             if (currentMarkers.length === 0) break;
@@ -1271,8 +1561,12 @@ async function runStudioGeneration() {
         applyAffixes: document.getElementById('cig_st_affix').checked,
     });
     const finalNeg = document.getElementById('cig_st_neg').value.trim();
-    const width = alignTo16(document.getElementById('cig_st_w').value, 1024);
-    const height = alignTo16(document.getElementById('cig_st_h').value, 1024);
+    const width = profile.type === API_TYPES.NOVELAI
+        ? alignTo64(document.getElementById('cig_st_w').value, 832)
+        : alignTo16(document.getElementById('cig_st_w').value, 1024);
+    const height = profile.type === API_TYPES.NOVELAI
+        ? alignTo64(document.getElementById('cig_st_h').value, 1216)
+        : alignTo16(document.getElementById('cig_st_h').value, 1024);
     const n = Math.max(1, Math.min(4, Number(document.getElementById('cig_st_n').value) || 1));
 
     activeAbortController = new AbortController();
@@ -1674,21 +1968,32 @@ function bindPanelEvents() {
         renderOutfitsSubpanel(cur);
     });
 
+    // Auto-maintain character archive toggles
+    const bindCharAutoSetting = (id, key) => {
+        const el = document.getElementById(id);
+        if (!el) return;
+        el.addEventListener('change', () => {
+            const s = getSettings();
+            s[key] = Boolean(el.checked);
+            saveSettings();
+            updateCharAutoStatus();
+            if (key === 'autoMaintainCharacterProfiles' && el.checked) {
+                autoMaintainCharacterFromCard({ silentIfUnconfigured: true });
+            }
+        });
+    };
+    bindCharAutoSetting('cig_char_auto_maintain', 'autoMaintainCharacterProfiles');
+    bindCharAutoSetting('cig_char_auto_every', 'autoUpdateCharOnEveryReply');
+
     // AI Extract from Character Card
     document.getElementById('cig_char_from_card_btn').addEventListener('click', async () => {
-        const ctx = getCtx();
-        const card = ctx?.characters?.[ctx.characterId];
+        const card = getCurrentSingleCard();
         if (!card) {
             notify('warning', '当前未打开单人角色卡');
             return;
         }
         const btn = document.getElementById('cig_char_from_card_btn');
-        const sourceText = [
-            `角色名：${card.name || ''}`,
-            card.description ? `描述：${card.description}` : '',
-            card.personality ? `性格与设定：${card.personality}` : '',
-            card.first_mes ? `开场白：${String(card.first_mes).slice(0, 800)}` : '',
-        ].filter(Boolean).join('\n\n');
+        const sourceText = buildCardSourceText(card);
 
         btn.disabled = true;
         isGenerating = true;
@@ -1706,10 +2011,14 @@ function bindPanelEvents() {
                 features: extracted.features || '',
                 outfit: extracted.outfit || '',
                 negativeHints: extracted.negativeHints || '',
+                outfits: extracted.outfit
+                    ? [{ id: makeId('outfit'), name: extracted.outfitName || '默认穿搭', description: extracted.outfit }]
+                    : [],
             });
             s.characterProfiles.push(profile);
             activeCharacterId = profile.id;
             saveSettings();
+            updateCharAutoStatus(`已于 ${formatNowShort()} 从角色卡提炼「${profile.name}」`);
             renderCharactersPanel();
             notify('success', `已从角色卡提炼「${profile.name}」的外貌、外观与穿搭`);
         } catch (err) {
@@ -1751,18 +2060,17 @@ function bindPanelEvents() {
                 targetName: cur.name,
                 existingProfile: cur,
             });
-            if (extracted.appearance) cur.appearance = extracted.appearance;
-            if (extracted.features) cur.features = extracted.features;
-            if (extracted.outfit) {
-                const outfit = cur.outfits.find(o => o.id === cur.activeOutfitId);
-                if (outfit) outfit.description = extracted.outfit;
-                cur.outfit = extracted.outfit;
-            }
-            if (extracted.negativeHints) cur.negativeHints = extracted.negativeHints;
-            cur.updatedAt = Date.now();
+            const res = applyExtractedCharacterUpdate(cur, extracted, {
+                createNewOnChange: true,
+                forceUpdateOutfit: true,
+            });
             saveSettings();
+            const msg = res.outfitAdded
+                ? `已为「${cur.name}」新增并切换至新穿搭`
+                : (res.outfitSwitched ? `已将「${cur.name}」切换至匹配穿搭` : `已根据近期正文更新「${cur.name}」的外貌与穿搭`);
+            updateCharAutoStatus(`已于 ${formatNowShort()} ${msg}`);
             renderCharactersPanel();
-            notify('success', `已根据近期正文更新「${cur.name}」的外貌与穿搭`);
+            notify('success', msg);
         } catch (err) {
             notify('error', `更新失败：${err.message}`);
         } finally {
@@ -2168,6 +2476,9 @@ function bindPanelEvents() {
                 document.getElementById('cig_papi_standalone_block')?.classList.toggle('hidden', raw !== PROMPT_API_MODES.STANDALONE);
             }
             saveSettings();
+            if (key === 'mode' || key === 'baseUrl' || key === 'apiKey') {
+                updateCharAutoStatus();
+            }
         };
         el.addEventListener('input', handler);
         el.addEventListener('change', handler);
@@ -2223,6 +2534,21 @@ function bindPanelEvents() {
         saveSettings();
         renderApiPanel();
     });
+    document.getElementById('cig_api_add_novelai')?.addEventListener('click', () => {
+        const s = getSettings();
+        const template = DEFAULT_API_PROFILES.find(p => p.type === API_TYPES.NOVELAI) || DEFAULT_API_PROFILES[0];
+        const count = s.apiProfiles.filter(p => p.type === API_TYPES.NOVELAI).length;
+        const item = {
+            ...cloneData(template),
+            id: makeId('api'),
+            name: count > 0 ? `NovelAI 配置 ${count + 1}` : template.name,
+        };
+        s.apiProfiles.push(item);
+        s.activeApiProfileId = item.id;
+        saveSettings();
+        renderApiPanel();
+        notify('success', '已添加 NovelAI 配置，请填入 Persistent API Token (pst-...)');
+    });
     document.getElementById('cig_api_dup').addEventListener('click', () => {
         const s = getSettings();
         const cur = getActiveApiProfile();
@@ -2262,7 +2588,29 @@ function bindPanelEvents() {
             const raw = el.type === 'checkbox' ? el.checked : el.value;
             cur[key] = transform(raw);
             if (key === 'type') {
-                document.getElementById('cig_custom_protocol_block')?.classList.toggle('hidden', raw !== API_TYPES.CUSTOM);
+                if (raw === API_TYPES.NOVELAI) {
+                    const tpl = DEFAULT_API_PROFILES.find(p => p.type === API_TYPES.NOVELAI);
+                    if (tpl) {
+                        if (!cur.baseUrl || /mosi\.ai|127\.0\.0\.1:7860|openai\.com/i.test(cur.baseUrl)) {
+                            cur.baseUrl = tpl.baseUrl;
+                        }
+                        if (!cur.model || /moss-image/i.test(cur.model)) {
+                            cur.model = tpl.model;
+                        }
+                        if (!cur.sampler || /^euler$/i.test(cur.sampler) || /^euler a$/i.test(cur.sampler)) {
+                            cur.sampler = tpl.sampler;
+                        }
+                        if (!cur.noiseSchedule) cur.noiseSchedule = tpl.noiseSchedule;
+                        if (!Number.isFinite(Number(cur.ucPreset))) cur.ucPreset = tpl.ucPreset;
+                        cur.width = alignTo64(cur.width, tpl.width);
+                        cur.height = alignTo64(cur.height, tpl.height);
+                        if (Number(cur.steps) > 28) cur.steps = tpl.steps;
+                        if (Number(cur.cfg) === 3) cur.cfg = tpl.cfg;
+                    }
+                    renderApiPanel();
+                } else {
+                    syncApiProtocolUI(raw);
+                }
             }
             saveSettings();
         };
@@ -2274,11 +2622,11 @@ function bindPanelEvents() {
     bindApiField('cig_api_key', 'apiKey', v => String(v).trim());
     bindApiField('cig_api_model', 'model', v => String(v).trim());
     bindApiField('cig_api_response_format', 'responseFormat');
-    bindApiField('cig_api_width', 'width', v => alignTo16(v, 1024));
-    bindApiField('cig_api_height', 'height', v => alignTo16(v, 1024));
+    bindApiField('cig_api_width', 'width', v => (getActiveApiProfile().type === API_TYPES.NOVELAI ? alignTo64(v, 832) : alignTo16(v, 1024)));
+    bindApiField('cig_api_height', 'height', v => (getActiveApiProfile().type === API_TYPES.NOVELAI ? alignTo64(v, 1216) : alignTo16(v, 1024)));
     bindApiField('cig_api_n', 'n', v => Math.max(1, Math.min(8, Number(v) || 1)));
-    bindApiField('cig_api_steps', 'steps', v => Math.max(1, Number(v) || 50));
-    bindApiField('cig_api_cfg', 'cfg', v => Number(v) || 3);
+    bindApiField('cig_api_steps', 'steps', v => Math.max(1, Number(v) || 28));
+    bindApiField('cig_api_cfg', 'cfg', v => Number(v) || 5);
     bindApiField('cig_api_seed', 'seed', v => Number.isFinite(Number(v)) ? Number(v) : -1);
     bindApiField('cig_api_sampler', 'sampler', v => String(v).trim());
     bindApiField('cig_api_timeout', 'timeoutSec', v => Math.max(10, Number(v) || 120));
@@ -2288,6 +2636,11 @@ function bindPanelEvents() {
     bindApiField('cig_api_body_template', 'bodyTemplate');
     bindApiField('cig_api_extra_json', 'extraParamsJson');
     bindApiField('cig_api_proxy', 'useCorsProxy', Boolean);
+    bindApiField('cig_nai_noise_schedule', 'noiseSchedule', v => String(v || 'karras').trim());
+    bindApiField('cig_nai_uc_preset', 'ucPreset', v => Number.isFinite(Number(v)) ? Number(v) : 3);
+    bindApiField('cig_nai_quality_toggle', 'qualityToggle', Boolean);
+    bindApiField('cig_nai_sm', 'sm', Boolean);
+    bindApiField('cig_nai_sm_dyn', 'smDyn', Boolean);
 
     document.getElementById('cig_api_key_toggle').addEventListener('click', () => {
         const input = document.getElementById('cig_api_key');
@@ -2305,13 +2658,15 @@ function bindPanelEvents() {
         isGenerating = true;
         updateFloatingIndicators('测试生图...');
         try {
+            const testW = profile.type === API_TYPES.NOVELAI ? alignTo64(Math.min(profile.width || 832, 1024), 832) : Math.min(profile.width || 1024, 1024);
+            const testH = profile.type === API_TYPES.NOVELAI ? alignTo64(Math.min(profile.height || 1024, 1024), 1024) : Math.min(profile.height || 1024, 1024);
             const testPrompt = 'A cute glowing glass lantern resting on moss-covered stone in a quiet twilight forest, soft warm light, detailed illustration.';
             const result = await generateImage({
                 profile,
                 prompt: testPrompt,
                 negativePrompt: preset?.negativePrompt || '',
-                width: Math.min(profile.width || 1024, 1024),
-                height: Math.min(profile.height || 1024, 1024),
+                width: testW,
+                height: testH,
                 n: 1,
             });
             const savedUrl = await persistImageToServer(result.images[0], getSettings().saveToServer);
@@ -2321,7 +2676,7 @@ function bindPanelEvents() {
                 negativePrompt: preset?.negativePrompt || '',
                 presetName: 'API 测试',
                 profileName: profile.name,
-                size: `${Math.min(profile.width || 1024, 1024)}x${Math.min(profile.height || 1024, 1024)}`,
+                size: `${testW}x${testH}`,
             });
             notify('success', '测试生图成功！已存入画廊并弹出预览');
             await openImageLightbox(savedUrl, `测试成功 (${profile.name})`);
@@ -2453,12 +2808,36 @@ async function init() {
                         setTimeout(() => {
                             safeRun('syncPromptInjection', syncPromptInjection);
                             safeRun('renderStudioCharChips', renderStudioCharChips);
-                        }, 150);
+                            safeRun('updateCharAutoStatus', updateCharAutoStatus);
+                            autoMaintainCharacterFromCard({ silentIfUnconfigured: true }).catch(() => {});
+                        }, 250);
                     });
                 }
                 if (event_types.MESSAGE_RECEIVED) {
-                    eventSource.on(event_types.MESSAGE_RECEIVED, idx => {
-                        processMessageMarkers(idx);
+                    eventSource.on(event_types.MESSAGE_RECEIVED, async idx => {
+                        const s = getSettings();
+                        const msg = getCtx()?.chat?.[idx];
+                        const hasMarkers = Boolean(
+                            s.enabled &&
+                            s.autoDetectTag &&
+                            msg &&
+                            !msg.is_user &&
+                            findImageMarkers(msg.mes || '', s.markerToken || DEFAULT_MARKER_TOKEN).length > 0,
+                        );
+                        if (hasMarkers) {
+                            await processMessageMarkers(idx);
+                            return;
+                        }
+                        if (
+                            s.enabled &&
+                            s.autoMaintainCharacterProfiles &&
+                            isPromptApiConfigured(s) &&
+                            msg &&
+                            !msg.is_user &&
+                            (s.autoUpdateCharOnEveryReply || looksLikeAppearanceUpdate(msg.mes || ''))
+                        ) {
+                            await autoUpdateCharactersFromMessage(idx, msg, { reason: 'auto' });
+                        }
                     });
                 }
             });

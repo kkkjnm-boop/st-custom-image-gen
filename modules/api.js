@@ -1,12 +1,14 @@
 import { API_TYPES, PROMPT_API_MODES } from './defaults.js';
 import {
     alignTo16,
+    alignTo64,
     extractByPath,
     interpolateJsonTree,
     looksLikeJson,
     parseOptionalJsonObject,
 } from './parsers.js';
 import { parseExtractedCharacterJson } from './characters.js';
+import { detectImageMimeFromBytes, extractZipImages, isZipBuffer, uint8ArrayToBase64 } from './zip.js';
 
 /**
  * Get current SillyTavern context safely.
@@ -55,7 +57,54 @@ export function resolveEndpointUrl(rawUrl, type) {
         if (/\/sdapi\/v1\/txt2img$/i.test(trimmed)) return trimmed;
         return `${trimmed}/sdapi/v1/txt2img`;
     }
+    if (type === API_TYPES.NOVELAI) {
+        // Legacy api.novelai.net rejects newer models (V4.5/V5); redirect bare/official endpoint to image.novelai.net
+        if (/^https?:\/\/api\.novelai\.net(?:\/ai\/generate-image)?$/i.test(trimmed)) {
+            return 'https://image.novelai.net/ai/generate-image';
+        }
+        if (/\/ai\/generate-image$/i.test(trimmed)) return trimmed;
+        return `${trimmed}/ai/generate-image`;
+    }
     return trimmed;
+}
+
+/**
+ * Determine NovelAI model family and params_version.
+ * @param {string} model
+ * @returns {{ isV3: boolean, isV5: boolean, paramsVersion: number }}
+ */
+export function detectNovelAIModelInfo(model) {
+    const m = String(model || '').trim().toLowerCase();
+    const isV5 = m.startsWith('nai-diffusion-5');
+    const isV3 = /^nai-diffusion-(?:furry-)?3/.test(m) || m === 'nai-diffusion' || m === 'safe-diffusion';
+    const paramsVersion = isV5 ? 4 : (isV3 ? 1 : 3);
+    return { isV3, isV5, paramsVersion };
+}
+
+/**
+ * Format user-friendly error messages for NovelAI HTTP status codes.
+ * @param {number} status
+ * @param {string} detail
+ * @returns {string}
+ */
+function formatNovelAIError(status, detail = '') {
+    const suffix = detail ? `（${detail.slice(0, 260)}）` : '';
+    if (status === 401) {
+        return `NovelAI HTTP 401：Token 无效或已过期，请检查 Persistent API Token (pst-...)${suffix}`;
+    }
+    if (status === 402) {
+        return `NovelAI HTTP 402：Anlas 余额不足。Opus 免费档要求分辨率 ≤ 1048576 像素、steps ≤ 28、张数 n = 1${suffix}`;
+    }
+    if (status === 403) {
+        return `NovelAI HTTP 403：账号无权访问该模型或请求被拒绝${suffix}`;
+    }
+    if (status === 429) {
+        return `NovelAI HTTP 429：请求过于频繁，请稍后手动重试（插件不会自动重试）${suffix}`;
+    }
+    if (status === 500) {
+        return `NovelAI HTTP 500：服务端内部错误，请检查模型名与参数${suffix}`;
+    }
+    return `NovelAI HTTP ${status}${suffix || ': 请求失败'}`;
 }
 
 /**
@@ -79,8 +128,12 @@ export function buildImageRequest({
 }) {
     const type = profile.type || API_TYPES.OPENAI;
     const url = resolveEndpointUrl(profile.baseUrl, type);
-    const finalW = alignTo16(width ?? profile.width, 1024);
-    const finalH = alignTo16(height ?? profile.height, 1024);
+    const finalW = type === API_TYPES.NOVELAI
+        ? alignTo64(width ?? profile.width, 832)
+        : alignTo16(width ?? profile.width, 1024);
+    const finalH = type === API_TYPES.NOVELAI
+        ? alignTo64(height ?? profile.height, 1216)
+        : alignTo16(height ?? profile.height, 1024);
     const size = `${finalW}x${finalH}`;
     const finalSteps = Number.isFinite(Number(steps ?? profile.steps)) ? Number(steps ?? profile.steps) : undefined;
     const finalCfg = Number.isFinite(Number(cfg ?? profile.cfg)) ? Number(cfg ?? profile.cfg) : undefined;
@@ -127,6 +180,84 @@ export function buildImageRequest({
             seed: finalSeed,
             batch_size: finalN,
             ...extraParams,
+        };
+        method = 'POST';
+    } else if (type === API_TYPES.NOVELAI) {
+        if (!Object.keys(headers).some(k => k.toLowerCase() === 'accept')) {
+            headers.Accept = 'application/x-zip-compressed, application/octet-stream, image/png, */*';
+        }
+        const model = String(extraParams.model || profile.model || 'nai-diffusion-4-5-full').trim();
+        const { isV3, paramsVersion } = detectNovelAIModelInfo(model);
+        const resolvedSeed = finalSeed >= 0
+            ? (Math.floor(finalSeed) >>> 0)
+            : Math.floor(Math.random() * 4294967295);
+        const noiseSchedule = String(profile.noiseSchedule || 'karras').trim() || 'karras';
+        const ucPreset = Number.isFinite(Number(profile.ucPreset)) ? Number(profile.ucPreset) : 3;
+        const qualityToggle = Boolean(profile.qualityToggle);
+        const sm = isV3 ? Boolean(profile.sm) : false;
+        const smDyn = isV3 ? Boolean(profile.smDyn) : false;
+
+        // Split optional top-level overrides from parameter overrides
+        const { input: extraInput, model: _extraModel, action: extraAction, parameters: extraNestedParams, ...restExtra } = extraParams;
+
+        const parameters = {
+            params_version: paramsVersion,
+            width: finalW,
+            height: finalH,
+            scale: finalCfg ?? 5.0,
+            sampler: finalSampler || 'k_euler_ancestral',
+            steps: Math.max(1, Math.min(50, finalSteps ?? 28)),
+            n_samples: Math.max(1, Math.min(4, finalN)),
+            ucPreset,
+            qualityToggle,
+            sm,
+            sm_dyn: smDyn,
+            dynamic_thresholding: false,
+            controlnet_strength: 1,
+            legacy: false,
+            add_original_image: false,
+            cfg_rescale: 0,
+            noise_schedule: noiseSchedule,
+            legacy_v3_extend: false,
+            seed: resolvedSeed,
+            extra_noise_seed: resolvedSeed,
+            uncond_scale: 1,
+            negative_prompt: negativePrompt,
+            prompt,
+            reference_image_multiple: [],
+            reference_information_extracted_multiple: [],
+            reference_strength_multiple: [],
+        };
+
+        if (!isV3) {
+            parameters.v4_prompt = {
+                use_coords: false,
+                use_order: false,
+                caption: {
+                    base_caption: prompt,
+                    char_captions: [],
+                },
+            };
+            parameters.v4_negative_prompt = {
+                use_coords: false,
+                use_order: false,
+                caption: {
+                    base_caption: negativePrompt,
+                    char_captions: [],
+                },
+            };
+        }
+
+        Object.assign(parameters, restExtra);
+        if (extraNestedParams && typeof extraNestedParams === 'object' && !Array.isArray(extraNestedParams)) {
+            Object.assign(parameters, extraNestedParams);
+        }
+
+        body = {
+            input: typeof extraInput === 'string' ? extraInput : prompt,
+            model,
+            action: typeof extraAction === 'string' && extraAction ? extraAction : 'generate',
+            parameters,
         };
         method = 'POST';
     } else {
@@ -186,8 +317,24 @@ function detectImageMimeFromBase64(b64) {
     return 'image/png';
 }
 
+function looksLikeRawImageBytes(bytes) {
+    if (!bytes || bytes.length < 4) return false;
+    // PNG
+    if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) return true;
+    // JPEG
+    if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return true;
+    // WebP
+    if (bytes.length >= 12 &&
+        bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 &&
+        bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50) return true;
+    // GIF
+    if (bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46) return true;
+    return false;
+}
+
 /**
  * Call the configured image generation API and return normalized image items.
+ * Supports JSON responses (OpenAI / SD WebUI / custom) and binary ZIP/image responses (NovelAI).
  * @param {object} params
  * @returns {Promise<{ images: Array<{ kind: string, value: string, mime: string, displayUrl: string }>, rawResponse: any, request: object }>}
  */
@@ -218,32 +365,102 @@ export async function generateImage(params) {
             fetchUrl = `/proxy/${req.url}`;
         }
 
-        const response = await fetch(fetchUrl, {
-            method: req.method,
-            headers,
-            body: req.method === 'GET' ? undefined : JSON.stringify(req.body),
-            signal: controller.signal,
-        });
+        let response;
+        try {
+            response = await fetch(fetchUrl, {
+                method: req.method,
+                headers,
+                body: req.method === 'GET' ? undefined : JSON.stringify(req.body),
+                signal: controller.signal,
+            });
+        } catch (fetchErr) {
+            if (profile.type === API_TYPES.NOVELAI && !profile.useCorsProxy && /failed to fetch|networkerror|load failed/i.test(String(fetchErr?.message || ''))) {
+                throw new Error(`无法直连 NovelAI（可能受浏览器 CORS 限制）。请在「设置 → 生图 API」勾选「经由酒馆 CORS 代理请求 (/proxy/)」后重试`);
+            }
+            throw fetchErr;
+        }
 
-        const contentType = response.headers.get('content-type') || '';
+        const contentType = (response.headers.get('content-type') || '').toLowerCase();
+
+        if (!response.ok) {
+            let errDetail = '';
+            try {
+                if (contentType.includes('application/json')) {
+                    const errJson = await response.json();
+                    errDetail = errJson?.error?.message || errJson?.message || errJson?.detail || JSON.stringify(errJson).slice(0, 400);
+                } else {
+                    errDetail = (await response.text()).slice(0, 400);
+                }
+            } catch {
+                errDetail = '';
+            }
+            if (profile.type === API_TYPES.NOVELAI) {
+                throw new Error(formatNovelAIError(response.status, errDetail));
+            }
+            throw new Error(`HTTP ${response.status}: ${errDetail || '请求失败'}`);
+        }
+
+        // Binary ZIP / raw image path (NovelAI returns application/x-zip-compressed or octet-stream)
+        const expectBinary = profile.type === API_TYPES.NOVELAI ||
+            contentType.includes('zip') ||
+            contentType.includes('octet-stream') ||
+            contentType.startsWith('image/');
+
+        if (expectBinary && !contentType.includes('application/json')) {
+            const buf = await response.arrayBuffer();
+            const bytes = new Uint8Array(buf);
+
+            if (isZipBuffer(bytes)) {
+                const extracted = await extractZipImages(bytes);
+                const images = extracted.map(img => ({
+                    kind: 'base64',
+                    value: img.base64,
+                    mime: img.mime,
+                    displayUrl: `data:${img.mime};base64,${img.base64}`,
+                }));
+                return {
+                    images,
+                    rawResponse: { format: 'zip', files: extracted.map(i => ({ fileName: i.fileName, mime: i.mime, size: i.bytes.byteLength })) },
+                    request: req,
+                };
+            }
+
+            if (contentType.startsWith('image/') || looksLikeRawImageBytes(bytes)) {
+                const mime = detectImageMimeFromBytes(bytes, 'image.png');
+                const base64 = uint8ArrayToBase64(bytes);
+                return {
+                    images: [{
+                        kind: 'base64',
+                        value: base64,
+                        mime,
+                        displayUrl: `data:${mime};base64,${base64}`,
+                    }],
+                    rawResponse: { format: 'image', mime, size: bytes.byteLength },
+                    request: req,
+                };
+            }
+
+            // Fallback: relay might have returned JSON with an unexpected Content-Type
+            const text = new TextDecoder('utf-8').decode(bytes);
+            try {
+                const jsonData = JSON.parse(text);
+                const images = extractImagesFromResponse(jsonData, profile);
+                return { images, rawResponse: jsonData, request: req };
+            } catch {
+                throw new Error(`API 返回了无法识别的二进制或文本响应（Content-Type: ${contentType || '未知'}）：${text.slice(0, 260)}`);
+            }
+        }
+
         let data;
         if (contentType.includes('application/json')) {
             data = await response.json();
         } else {
             const text = await response.text();
-            if (!response.ok) {
-                throw new Error(`HTTP ${response.status}: ${text.slice(0, 400)}`);
-            }
             try {
                 data = JSON.parse(text);
             } catch {
                 throw new Error(`API 返回了非 JSON 响应：${text.slice(0, 300)}`);
             }
-        }
-
-        if (!response.ok) {
-            const msg = data?.error?.message || data?.message || data?.detail || JSON.stringify(data).slice(0, 400);
-            throw new Error(`HTTP ${response.status}: ${msg}`);
         }
 
         const images = extractImagesFromResponse(data, profile);
@@ -566,7 +783,7 @@ export async function enhancePromptWithLLM({
  * Use the configured prompt API to extract/update a character's appearance,
  * distinguishing visual features, and current outfit from prose or card text.
  * @param {object} params
- * @returns {Promise<{ name?: string, appearance?: string, features?: string, outfit?: string, negativeHints?: string }>}
+ * @returns {Promise<{ name?: string, appearance?: string, features?: string, outfitName?: string, outfit?: string, outfitChanged?: boolean, negativeHints?: string }>}
  */
 export async function extractCharacterProfileWithLLM({
     promptApi,
@@ -576,9 +793,11 @@ export async function extractCharacterProfileWithLLM({
 }) {
     const sys = [
         '你是一名视觉角色档案整理助手。请从给出的文本中提取指定角色的视觉外貌、外观特征与当前服装信息，并严格返回单个 JSON 对象：',
-        '{"name":"角色名","appearance":"相对固定的基础外貌（年龄段/性别/身高体型/脸型/肤色等）","features":"外观细节（发型发色/瞳色/痣疤/耳饰/常驻饰品/气质等）","outfit":"当前穿着的衣服与鞋包配饰","negativeHints":"避免画错的负面特征（可选，留空也可）"}',
+        '{"name":"角色名","appearance":"相对固定的基础外貌（年龄段/性别/身高体型/脸型/肤色等）","features":"外观细节（发型发色/瞳色/痣疤/耳饰/常驻饰品/气质等）","outfitName":"当前这套穿搭的简短名称（如：校服、雨夜风衣、白色毛衣长裙）","outfit":"当前穿着的衣服与鞋包配饰","outfitChanged":false,"negativeHints":"避免画错的负面特征（可选，留空也可）"}',
         '规则：',
-        '- 若提供了现有档案，保留其中仍有效且正文未推翻的固定外貌/外观特征；如果正文明确写了换装，则用最新衣服更新 outfit。',
+        '- 若提供了现有档案，保留其中仍有效且正文未推翻的固定外貌/外观特征；只有正文明确写了新的外观或服装变化时才更新对应字段。',
+        '- 若角色在正文中明确换成了与现有档案明显不同的一套衣服，将 "outfitChanged" 设为 true，并用 "outfitName" 给新穿搭起 2~6 字名称；否则保持 "outfitChanged": false。',
+        '- 若正文中完全未提及某项且现有档案为空，对应字段返回空字符串 ""，不要臆造。',
         '- 用简洁、具体、适合生图提示词引用的中文描写。',
         '- 只输出合法 JSON 对象，不要附加任何解释或 Markdown 代码块。',
     ].join('\n');
