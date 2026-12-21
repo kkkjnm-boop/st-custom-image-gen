@@ -52,7 +52,7 @@ import {
 } from './modules/api.js';
 
 const INJECT_PROMPT_KEY = 'cig_auto_tag_inject';
-const EXT_VERSION = '1.6.2';
+const EXT_VERSION = '1.6.3';
 const FAB_ICON_SVG = `<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18.37 2.63 14 7l-1.59-1.59a2 2 0 0 0-2.82 0L8 7l9 9 1.59-1.59a2 2 0 0 0 0-2.82L17 10l4.37-4.37a2.12 2.12 0 1 0-3-3Z"/><path d="M9 8c-2 3-4 3.5-7 4l8 10c2-1 6-5 6-7"/><path d="M14.5 17.5 4.5 15"/></svg>`;
 
 let initialized = false;
@@ -215,18 +215,22 @@ function upgradeUnmodifiedDefaultPresets(settings) {
         preset_latent_moss: [
             '严格保持提供的角色外貌、发型瞳色、标志特征与当前穿着服装一致',
             '【先明确角色信息（内部判断并在提示词最开头直接写明）】',
+            '你是一名专业图像提示词工程师，目标生图模型为 Latent.moe（底层 MOSS-Image，NovelAI 兼容协议，CFG 固定为 1）。',
         ],
         preset_latent_tags: [
             '开头放质量词与核心 Danbooru 标签',
             '严格遵循 OpenMOSS 官方推荐标签顺序：Quality -> Score -> Meta -> Year -> Character -> Series -> General',
+            '你是一名图像提示词工程师，目标模型为 Latent.moe（MOSS-Image，标签+自然语言混合模式）。',
         ],
         preset_latent_landscape: [
             '改写为一段具象的英文横幅电影感插画/摄影画面描述',
             '先在英文提示词开头明确角色人数、性别与英文角色名；判断是否为同人角色',
+            '你是一名电影感横幅插画/摄影提示词工程师，目标模型为 Latent.moe（MOSS-Image，1536×928 横版）。',
         ],
         preset_passthrough: [
             '将输入内容结合角色外貌与服装信息直接整理为清晰、忠实原意的生图提示词',
             '将输入内容结合角色档案整理为清晰、忠实原意的英文生图提示词',
+            '直接输出忠实原意、不超过 2000 字符的英文生图提示词正文；不使用权重语法或负面词',
         ],
     };
     const defaultMap = new Map(DEFAULT_PROMPT_PRESETS.map(p => [p.id, p]));
@@ -237,6 +241,8 @@ function upgradeUnmodifiedDefaultPresets(settings) {
         const sys = String(preset.systemPrompt || '');
         if (fps.some(fp => sys.includes(fp))) {
             preset.name = nextDef.name;
+            preset.category = nextDef.category;
+            preset.rawMode = nextDef.rawMode;
             preset.systemPrompt = nextDef.systemPrompt;
             if (preset.id === 'preset_latent_tags' && String(preset.prefix || '').trim() === 'best quality, highres, masterpiece,') {
                 preset.prefix = nextDef.prefix;
@@ -2298,7 +2304,7 @@ function bindPanelEvents() {
         renderOutfitsSubpanel(cur);
     });
 
-    // Auto-maintain character archive toggles
+    // Auto-maintain character archive toggles (only triggered when an image marker is detected or manually invoked)
     const bindCharAutoSetting = (id, key) => {
         const el = document.getElementById(id);
         if (!el) return;
@@ -2307,9 +2313,6 @@ function bindPanelEvents() {
             s[key] = Boolean(el.checked);
             saveSettings();
             updateCharAutoStatus();
-            if (key === 'autoMaintainCharacterProfiles' && el.checked) {
-                autoMaintainCharacterFromCard({ silentIfUnconfigured: true });
-            }
         });
     };
     bindCharAutoSetting('cig_char_auto_maintain', 'autoMaintainCharacterProfiles');
@@ -3360,7 +3363,6 @@ async function init() {
                             safeRun('syncPromptInjection', syncPromptInjection);
                             safeRun('renderStudioCharChips', renderStudioCharChips);
                             safeRun('updateCharAutoStatus', updateCharAutoStatus);
-                            autoMaintainCharacterFromCard({ silentIfUnconfigured: true }).catch(() => {});
                         }, 250);
                     });
                 }
@@ -3399,28 +3401,13 @@ async function init() {
                 if (event_types.MESSAGE_RECEIVED) {
                     eventSource.on(event_types.MESSAGE_RECEIVED, async idx => {
                         const s = getSettings();
+                        if (!s.enabled || !s.autoDetectTag) return;
                         const msg = getCtx()?.chat?.[idx];
-                        const hasMarkers = Boolean(
-                            s.enabled &&
-                            s.autoDetectTag &&
-                            msg &&
-                            !msg.is_user &&
-                            findImageMarkers(msg.mes || '', s.markerToken || DEFAULT_MARKER_TOKEN).length > 0,
-                        );
-                        if (hasMarkers) {
-                            await processMessageMarkers(idx);
-                            return;
-                        }
-                        if (
-                            s.enabled &&
-                            s.autoMaintainCharacterProfiles &&
-                            isPromptApiConfigured(s) &&
-                            msg &&
-                            !msg.is_user &&
-                            (s.autoUpdateCharOnEveryReply || looksLikeAppearanceUpdate(msg.mes || ''))
-                        ) {
-                            await autoUpdateCharactersFromMessage(idx, msg, { reason: 'auto' });
-                        }
+                        if (!msg || msg.is_user || !msg.mes) return;
+                        const markers = findImageMarkers(msg.mes, s.markerToken || DEFAULT_MARKER_TOKEN);
+                        // Strict gate: never send any Prompt API or Image API request when no image marker is found
+                        if (markers.length === 0) return;
+                        await processMessageMarkers(idx);
                     });
                 }
             });

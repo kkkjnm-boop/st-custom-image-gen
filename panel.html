@@ -16,7 +16,7 @@
         <div class="cig-win-title">
             <span class="cig-logo-dot"><i class="fa-solid fa-paintbrush"></i></span>
             <span>生图助手</span>
-            <span class="cig-ver-pill">v1.6.2</span>
+            <span class="cig-ver-pill">v1.6.3</span>
             <span id="cig_win_status_pill" class="cig-status-pill hidden"></span>
         </div>
         <div class="cig-win-controls">
@@ -193,13 +193,13 @@
             <div class="cig-subbox cig-compact-box">
                 <label class="checkbox_label" for="cig_char_auto_maintain">
                     <input id="cig_char_auto_maintain" type="checkbox" />
-                    <span>由「识图词 API」自动建档与更新外貌 / 外观 / 穿搭（切换角色卡自动建档，遇换装自动新增穿搭）</span>
+                    <span>扫到生图标记时，由「识图词 API」自动建档/更新外貌与穿搭（未扫到标记绝不发请求）</span>
                 </label>
                 <label class="checkbox_label" for="cig_char_auto_every">
                     <input id="cig_char_auto_every" type="checkbox" />
-                    <span>每条 AI 回复均检测更新（关闭时仅在出现生图标记或换装/外貌描写时触发）</span>
+                    <span>每次扫到生图标记都强制刷新角色穿搭（关闭时仅在首次建档或检测到换装描写时更新）</span>
                 </label>
-                <div id="cig_char_auto_status" class="cig-hint">自动建档已就绪</div>
+                <div id="cig_char_auto_status" class="cig-hint">自动建档已就绪（仅在检测到生图标记时按需触发）</div>
             </div>
 
             <div class="cig-row cig-row-wrap">
@@ -418,9 +418,11 @@
                 </button>
             </div>
 
-            <!-- 子页签 1：思维链预设 -->
+            <!-- 子页签 1：识图 AI 写作预设 -->
             <div class="cig-preset-subpanel active" data-preset-subpanel="preset_editor">
                 <div class="cig-card">
+                    <span class="cig-hint"><i class="fa-solid fa-circle-info"></i> 预设用于规定<b>「识图 AI」如何分析正文并撰写提示词</b>（写作结构、同人 Tag 规范、视角与姿势要求等），<b>不用于指定画风</b>；画风与画师标签请到「画师串管理」中配置。</span>
+
                     <div class="cig-row">
                         <select id="cig_preset_select" class="text_pole flex1"></select>
                         <button id="cig_preset_add" type="button" class="menu_button menu_button_icon" title="新建预设">
@@ -439,41 +441,46 @@
 
                     <div class="cig-grid-2">
                         <label class="cig-field">
-                            <span>分类标签</span>
-                            <input id="cig_preset_category" type="text" class="text_pole" placeholder="自然语言 / 版式 / Tag 串" />
+                            <span>写作模式分类</span>
+                            <input id="cig_preset_category" type="text" class="text_pole" placeholder="自然语言 / Tag 混合 / 宽幅构图" />
                         </label>
                         <label class="cig-field">
-                            <span>推荐尺寸 (WxH)</span>
+                            <span>推荐画幅 (WxH)</span>
                             <input id="cig_preset_size" type="text" class="text_pole" placeholder="928x1536" />
                         </label>
                     </div>
-
-                    <label class="checkbox_label" for="cig_preset_raw_mode">
-                        <input id="cig_preset_raw_mode" type="checkbox" />
-                        <span>原样透传模式（跳过前置/后置词，推荐用于 JSON Layout）</span>
-                    </label>
                 </div>
 
                 <label class="cig-field">
-                    <span>提示词生成系统规则 (System Prompt · 思维链规范)</span>
-                    <textarea id="cig_preset_system" class="text_pole textarea_compact" rows="8"></textarea>
+                    <span>识图 AI 提示词写作规则 (System Prompt · 思维链规范)</span>
+                    <textarea id="cig_preset_system" class="text_pole textarea_compact" rows="11"></textarea>
                 </label>
 
-                <div class="cig-grid-2">
-                    <label class="cig-field">
-                        <span>前置提示词 (Prefix)</span>
-                        <textarea id="cig_preset_prefix" class="text_pole textarea_compact" rows="2"></textarea>
-                    </label>
-                    <label class="cig-field">
-                        <span>后置提示词 (Suffix)</span>
-                        <textarea id="cig_preset_suffix" class="text_pole textarea_compact" rows="2"></textarea>
-                    </label>
-                </div>
-
-                <label class="cig-field">
-                    <span>默认负面提示词 (Negative Prompt，仅作记录)</span>
-                    <textarea id="cig_preset_negative" class="text_pole textarea_compact" rows="2"></textarea>
-                </label>
+                <details class="cig-drawer">
+                    <summary class="cig-drawer-summary">
+                        <span><i class="fa-solid fa-wrench"></i> 高级兼容：可选前后缀拼接（一般留空，画风请用画师串）</span>
+                    </summary>
+                    <div class="cig-drawer-body">
+                        <label class="checkbox_label" for="cig_preset_raw_mode">
+                            <input id="cig_preset_raw_mode" type="checkbox" />
+                            <span>原样透传模式（跳过下方前后缀拼接）</span>
+                        </label>
+                        <div class="cig-grid-2">
+                            <label class="cig-field">
+                                <span>前置补充词 (Prefix，可选)</span>
+                                <textarea id="cig_preset_prefix" class="text_pole textarea_compact" rows="2"></textarea>
+                            </label>
+                            <label class="cig-field">
+                                <span>后置补充词 (Suffix，可选)</span>
+                                <textarea id="cig_preset_suffix" class="text_pole textarea_compact" rows="2"></textarea>
+                            </label>
+                        </div>
+                        <label class="cig-field">
+                            <span>默认负面词记录 (Negative Prompt，Latent CFG=1 不生效)</span>
+                            <textarea id="cig_preset_negative" class="text_pole textarea_compact" rows="2"></textarea>
+                        </label>
+                    </div>
+                </details>
 
                 <div class="cig-row cig-row-wrap">
                     <button id="cig_preset_export_one" type="button" class="menu_button cig-btn-sm">
