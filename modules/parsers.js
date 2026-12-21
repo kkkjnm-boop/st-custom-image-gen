@@ -779,6 +779,7 @@ export function extractContextAroundMarker(
             .replace(/<(ta_plan|tw_plan|ta_hub|ta_record|ta_user_record|ta_choices|UpdateVariable|think|thinking|details)\b[^>]*>[\s\S]*?<\/\1>/gi, '')
             .replace(/<(ta_plan|tw_plan|ta_hub|ta_record|ta_user_record|ta_choices|UpdateVariable|think|thinking)\b[^>]*>[\s\S]*$/gi, '')
             .replace(/^[\s\S]*?<\/(ta_plan|tw_plan|ta_hub|ta_record|ta_user_record|ta_choices|UpdateVariable|think|thinking)>/gi, '')
+            .replace(/<div class="cig-inline-card[^"]*"[^>]*>[\s\S]*?<\/div>\s*<\/div>/gi, '')
             .replace(/!\[[^\]]*\]\([^)]+\)/g, '');
         try {
             out = out.replace(buildMarkerRegex(markerToken), '');
@@ -795,6 +796,42 @@ export function extractContextAroundMarker(
         return `${before}\n【← 配图插入点】\n${after}`;
     }
     return before || after;
+}
+
+/**
+ * Find all balanced `<div class="cig-inline-card ...">...</div>` blocks inside raw message text.
+ * @param {string} text
+ * @returns {Array<{ start: number, end: number, raw: string }>}
+ */
+export function findInlineCardRanges(text) {
+    const src = String(text || '');
+    const results = [];
+    const openRe = /<div\b[^>]*class="[^"]*\bcig-inline-card\b[^"]*"[^>]*>/gi;
+    const divRe = /<(\/)?div\b[^>]*>/gi;
+    let m;
+    while ((m = openRe.exec(src)) !== null) {
+        const start = m.index;
+        divRe.lastIndex = openRe.lastIndex;
+        let depth = 1;
+        let end = -1;
+        let dm;
+        while ((dm = divRe.exec(src)) !== null) {
+            if (dm[1]) {
+                depth--;
+                if (depth === 0) {
+                    end = divRe.lastIndex;
+                    break;
+                }
+            } else {
+                depth++;
+            }
+        }
+        if (end > start) {
+            results.push({ start, end, raw: src.slice(start, end) });
+            openRe.lastIndex = end;
+        }
+    }
+    return results;
 }
 
 /**

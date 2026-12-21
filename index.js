@@ -23,6 +23,7 @@ import {
     alignTo64,
     extractContextAroundMarker,
     findImageMarkers,
+    findInlineCardRanges,
     injectMarkerIntoChatMessages,
     normalizeInjectDepth,
     parseExternalPromptInput,
@@ -43,7 +44,7 @@ import {
 } from './modules/api.js';
 
 const INJECT_PROMPT_KEY = 'cig_auto_tag_inject';
-const EXT_VERSION = '1.7.0';
+const EXT_VERSION = '1.7.1';
 const FAB_ICON_SVG = `<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18.37 2.63 14 7l-1.59-1.59a2 2 0 0 0-2.82 0L8 7l9 9 1.59-1.59a2 2 0 0 0 0-2.82L17 10l4.37-4.37a2.12 2.12 0 1 0-3-3Z"/><path d="M9 8c-2 3-4 3.5-7 4l8 10c2-1 6-5 6-7"/><path d="M14.5 17.5 4.5 15"/></svg>`;
 
 let initialized = false;
@@ -372,11 +373,232 @@ async function openImageLightbox(url, caption = '') {
     overlay.classList.remove('hidden');
 }
 
+function buildInlineLoadingCardHtml(slotId, label = '正在生成配图...') {
+    return `<div class="cig-inline-card"><div class="cig-inline-loading" id="${escapeHtml(slotId)}"><span class="cig-inline-spinner"></span><span class="cig-inline-label">${escapeHtml(label)}</span></div>${buildInlineActionsHtml()}</div>`;
+}
+
+function buildInlineActionsHtml() {
+    return `<div class="cig-inline-actions"><span class="cig-inline-btn cig-act-regen-img" title="使用当前生图提示词重新生成一张图片">↻ 重新生图</span><span class="cig-inline-btn cig-inline-btn-accent cig-act-regen-all" title="重新调用 Tag生成AI 生成生图提示词并生图">✦ 重新生成提示词并生图</span></div>`;
+}
+
+function buildInlineImageCardHtml(url, alt) {
+    return `<div class="cig-inline-card"><img class="cig-inline-img" src="${escapeHtml(url)}" alt="${escapeHtml(alt)}" title="点击全屏查看" />${buildInlineActionsHtml()}</div>`;
+}
+
+function buildInlineErrorCardHtml(errMsg) {
+    return `<div class="cig-inline-card"><div class="cig-inline-error">配图生成失败：${escapeHtml(String(errMsg || '未知错误').slice(0, 100))}</div>${buildInlineActionsHtml()}</div>`;
+}
+
+function saveMessageSlotMeta(message, meta) {
+    if (!message || typeof message !== 'object') return;
+    if (!message.extra || typeof message.extra !== 'object') {
+        message.extra = {};
+    }
+    if (!Array.isArray(message.extra.cigSlots)) {
+        message.extra.cigSlots = [];
+    }
+    const idx = message.extra.cigSlots.findIndex(x => x && meta.prevUrl && x.url === meta.prevUrl);
+    const record = {
+        url: meta.url || '',
+        finalPrompt: meta.finalPrompt || '',
+        sceneText: meta.sceneText || '',
+        markerNote: meta.markerNote || '',
+        width: meta.width || 928,
+        height: meta.height || 1536,
+        updatedAt: Date.now(),
+    };
+    if (idx !== -1) {
+        message.extra.cigSlots[idx] = record;
+    } else {
+        message.extra.cigSlots.push(record);
+    }
+}
+
+function findSlotMetaForCard(message, imgSrc, cardIndex) {
+    const slots = Array.isArray(message?.extra?.cigSlots) ? message.extra.cigSlots : [];
+    if (imgSrc) {
+        const byUrl = slots.find(x => x && x.url === imgSrc);
+        if (byUrl) return byUrl;
+    }
+    if (cardIndex >= 0 && cardIndex < slots.length && slots[cardIndex]) {
+        return slots[cardIndex];
+    }
+    if (imgSrc) {
+        const hist = (getSettings().history || []).find(h => h && h.url === imgSrc);
+        if (hist) {
+            return { url: hist.url, finalPrompt: hist.prompt || '', sceneText: '', markerNote: '' };
+        }
+    }
+    return null;
+}
+
+async function regenerateInlineCard(messageIndex, cardEl, mode = 'image_only') {
+    if (isGenerating) {
+        notify('warning', '当前已有生图任务正在运行（Latent.moe 单账号并发限制为 1），请等待完成后再试');
+        return;
+    }
+    const ctx = getCtx();
+    const message = ctx?.chat?.[messageIndex];
+    if (!message || !message.mes) {
+        notify('warning', '未找到对应的消息记录');
+        return;
+    }
+
+    const mesEl = cardEl.closest('.mes');
+    const allCardEls = mesEl ? [...mesEl.querySelectorAll('.cig-inline-card, .custom-cig-inline-card')] : [];
+    const cardIndex = allCardEls.indexOf(cardEl);
+    const imgEl = cardEl.querySelector('img');
+    const prevUrl = imgEl?.getAttribute('src') || '';
+    const prevAlt = imgEl?.getAttribute('alt') || '';
+
+    const ranges = findInlineCardRanges(message.mes);
+    let targetRange = null;
+    if (prevUrl) {
+        targetRange = ranges.find(r => r.raw.includes(prevUrl) || r.raw.includes(escapeHtml(prevUrl))) || null;
+    }
+    if (!targetRange && cardIndex >= 0 && cardIndex < ranges.length) {
+        targetRange = ranges[cardIndex];
+    }
+    if (!targetRange) {
+        notify('warning', '未在消息原文中定位到该配图卡片');
+        return;
+    }
+
+    const s = getSettings();
+    const profile = getActiveApiProfile();
+    const preset = getActivePreset();
+    const rawSz = parseSize(preset.recommendedSize, profile.width, profile.height);
+    const sz = normalizeLatentDimensions(rawSz.width, rawSz.height);
+    const savedMeta = findSlotMetaForCard(message, prevUrl, cardIndex);
+
+    const markerToken = String(s.markerToken || DEFAULT_MARKER_TOKEN).trim();
+    const sceneText = savedMeta?.sceneText || extractContextAroundMarker(
+        message.mes,
+        targetRange.start,
+        targetRange.end,
+        s.contextBeforeChars ?? 700,
+        s.contextAfterChars ?? 220,
+        markerToken,
+    );
+    const markerNote = savedMeta?.markerNote || prevAlt || '';
+
+    const needPromptRegen = mode === 'full' || !(savedMeta?.finalPrompt && savedMeta.finalPrompt.trim());
+    const slotId = `cig_regen_${Date.now().toString(36)}`;
+    const loadingLabel = needPromptRegen ? '正在重新生成提示词并生图...' : '正在重新生图...';
+    const placeholderHtml = buildInlineLoadingCardHtml(slotId, loadingLabel);
+
+    isGenerating = true;
+    processingMessages.add(messageIndex);
+    message.mes = replaceMarkerRange(message.mes, targetRange.start, targetRange.end, placeholderHtml);
+    syncMessageSwipe(message);
+    ctx.updateMessageBlock?.(messageIndex, message, { rerenderMessage: true });
+
+    try {
+        let finalPrompt = savedMeta?.finalPrompt || '';
+        const finalNeg = preset.negativePrompt || '';
+
+        if (needPromptRegen) {
+            updateFloatingIndicators('重写提示词...');
+            notify('info', '正在调用 Tag生成AI 重新撰写生图提示词...');
+            const craftedPrompt = await enhancePromptWithLLM({
+                promptApi: s.promptApi,
+                sourceText: sceneText,
+                markerNote,
+                promptSnippets: s.promptSnippets,
+                autoIncludePromptLibrary: s.autoIncludePromptLibrary !== false,
+                presetCategory: preset.category || '',
+                systemPrompt: preset.systemPrompt,
+                useChatContext: s.llmUseChatContext,
+                contextMessages: s.llmContextMessages,
+                messageIndex,
+            });
+            finalPrompt = buildFinalPrompt(craftedPrompt, preset, {
+                ...getActiveArtistStringOptions(),
+            });
+        }
+
+        updateFloatingIndicators('重新生图...');
+        const result = await generateImage({
+            profile,
+            prompt: finalPrompt,
+            negativePrompt: finalNeg,
+            width: sz.width,
+            height: sz.height,
+            n: 1,
+        });
+
+        const savedUrl = await persistImageToServer(result.images[0], s.saveToServer);
+        const cleanAlt = (markerNote || finalPrompt).replace(/[\[\]\r\n]+/g, ' ').slice(0, 80);
+        const cardHtml = buildInlineImageCardHtml(savedUrl, cleanAlt);
+
+        const phIdx = message.mes.indexOf(placeholderHtml);
+        if (phIdx !== -1) {
+            message.mes = replaceMarkerRange(message.mes, phIdx, phIdx + placeholderHtml.length, cardHtml);
+        } else {
+            message.mes = `${message.mes}\n\n${cardHtml}\n\n`;
+        }
+        saveMessageSlotMeta(message, {
+            prevUrl,
+            url: savedUrl,
+            finalPrompt,
+            sceneText,
+            markerNote,
+            width: result.request?.meta?.width ?? sz.width,
+            height: result.request?.meta?.height ?? sz.height,
+        });
+        syncMessageSwipe(message);
+
+        pushHistory({
+            url: savedUrl,
+            prompt: finalPrompt,
+            negativePrompt: finalNeg,
+            presetName: `${preset.name} (${needPromptRegen ? '重写重绘' : '重绘'})`,
+            profileName: profile.name,
+            size: `${result.request?.meta?.width ?? sz.width}x${result.request?.meta?.height ?? sz.height}`,
+        });
+
+        ctx.updateMessageBlock?.(messageIndex, message, { rerenderMessage: true });
+        await ctx.saveChat?.();
+        notify('success', needPromptRegen ? '已重新生成提示词并完成重绘' : '已重新生成配图');
+    } catch (err) {
+        const errHtml = buildInlineErrorCardHtml(err?.message || err);
+        const phIdx = message.mes.indexOf(placeholderHtml);
+        if (phIdx !== -1) {
+            message.mes = replaceMarkerRange(message.mes, phIdx, phIdx + placeholderHtml.length, errHtml);
+            syncMessageSwipe(message);
+            ctx.updateMessageBlock?.(messageIndex, message, { rerenderMessage: true });
+            await ctx.saveChat?.();
+        }
+        notify('error', `重绘失败：${err?.message || err}`);
+    } finally {
+        processingMessages.delete(messageIndex);
+        isGenerating = false;
+        updateFloatingIndicators();
+    }
+}
+
 function ensureInlineLightboxListener() {
     if (inlineLightboxListenerBound) return;
     inlineLightboxListenerBound = true;
     document.addEventListener('click', e => {
-        const img = e.target?.closest?.('img.cig-inline-img');
+        // 1. Inline action buttons (supports both .cig-* and SillyTavern DOMPurify .custom-cig-*)
+        const regenImgBtn = e.target?.closest?.('.cig-act-regen-img, .custom-cig-act-regen-img');
+        const regenAllBtn = e.target?.closest?.('.cig-act-regen-all, .custom-cig-act-regen-all');
+        if (regenImgBtn || regenAllBtn) {
+            e.preventDefault();
+            e.stopPropagation();
+            const btn = regenImgBtn || regenAllBtn;
+            const cardEl = btn.closest('.cig-inline-card, .custom-cig-inline-card');
+            const mesEl = btn.closest('.mes');
+            const msgIdx = mesEl ? Number(mesEl.getAttribute('mesid')) : NaN;
+            if (cardEl && Number.isInteger(msgIdx) && msgIdx >= 0) {
+                regenerateInlineCard(msgIdx, cardEl, regenAllBtn ? 'full' : 'image_only');
+            }
+            return;
+        }
+
+        // 2. Click inline generated image to open fullscreen lightbox
+        const img = e.target?.closest?.('img.cig-inline-img, img.custom-cig-inline-img, .cig-inline-card img, .custom-cig-inline-card img');
         if (!img) return;
         e.preventDefault();
         e.stopPropagation();
@@ -425,7 +647,7 @@ function syncMessageSwipe(message) {
 }
 
 /**
- * Append a generated image inline into a message (used by Studio/Gallery manual insert).
+ * Append a generated image card inline into a message (used by Studio/Gallery manual insert).
  */
 async function attachImageToMessage(messageIndex, imageUrl, caption = '') {
     const ctx = getCtx();
@@ -441,7 +663,9 @@ async function attachImageToMessage(messageIndex, imageUrl, caption = '') {
     if (!message) return false;
 
     const cleanCaption = String(caption || 'Generated Image').replace(/[\[\]\r\n]+/g, ' ').slice(0, 120);
-    message.mes = `${message.mes || ''}\n\n<img class="cig-inline-img" src="${escapeHtml(imageUrl)}" alt="${escapeHtml(cleanCaption)}" title="点击全屏查看" />`;
+    const cardHtml = buildInlineImageCardHtml(imageUrl, cleanCaption);
+    message.mes = `${message.mes || ''}\n\n${cardHtml}`;
+    saveMessageSlotMeta(message, { url: imageUrl, finalPrompt: caption || '', sceneText: '', markerNote: cleanCaption });
     syncMessageSwipe(message);
     ctx.updateMessageBlock?.(idx, message, { rerenderMessage: true });
     await ctx.saveChat?.();
@@ -1574,14 +1798,15 @@ async function processMessageMarkers(messageIndex, opts = {}) {
                 markerToken,
             );
 
-            // Immediately replace marker in-place with a styled loading placeholder so the user sees live progress right at the marker position
+            // Immediately replace marker in-place with a styled loading card so the user sees live progress right at the marker position
             const placeholderId = `cig_load_${Date.now().toString(36)}_${i}`;
-            const focusLabel = target.note ? `：${escapeHtml(target.note.slice(0, 22))}` : '';
-            const placeholderHtml = `<div class="cig-inline-loading" id="${placeholderId}"><span class="cig-inline-spinner"></span><span>正在生成配图${focusLabel}...</span></div>`;
+            const focusLabel = target.note ? `：${target.note.slice(0, 22)}` : '';
+            const placeholderHtml = buildInlineLoadingCardHtml(placeholderId, `正在生成配图${focusLabel}...`);
             message.mes = replaceMarkerRange(message.mes, target.start, target.end, `\n\n${placeholderHtml}\n\n`);
             syncMessageSwipe(message);
             ctx.updateMessageBlock?.(messageIndex, message, { rerenderMessage: true });
 
+            let finalPrompt = '';
             try {
                 updateFloatingIndicators(`识标 ${i + 1}/${totalToProcess}...`);
                 notify('info', `检测到标记，正在调用 Tag生成AI 撰写提示词 (${i + 1}/${totalToProcess})...`);
@@ -1599,7 +1824,7 @@ async function processMessageMarkers(messageIndex, opts = {}) {
                     messageIndex,
                 });
 
-                const finalPrompt = buildFinalPrompt(craftedPrompt, preset, {
+                finalPrompt = buildFinalPrompt(craftedPrompt, preset, {
                     ...getActiveArtistStringOptions(),
                 });
                 const finalNeg = preset.negativePrompt || '';
@@ -1616,15 +1841,23 @@ async function processMessageMarkers(messageIndex, opts = {}) {
 
                 const savedUrl = await persistImageToServer(result.images[0], s.saveToServer);
                 const cleanAlt = (target.note || finalPrompt).replace(/[\[\]\r\n]+/g, ' ').slice(0, 80);
-                const imgHtml = `<img class="cig-inline-img" src="${escapeHtml(savedUrl)}" alt="${escapeHtml(cleanAlt)}" title="点击全屏查看" />`;
+                const cardHtml = buildInlineImageCardHtml(savedUrl, cleanAlt);
 
-                // Swap the loading placeholder in-place with the generated clickable image
+                // Swap the loading placeholder in-place with the generated clickable image card + regen action bar
                 const phIdx = message.mes.indexOf(placeholderHtml);
                 if (phIdx !== -1) {
-                    message.mes = replaceMarkerRange(message.mes, phIdx, phIdx + placeholderHtml.length, imgHtml);
+                    message.mes = replaceMarkerRange(message.mes, phIdx, phIdx + placeholderHtml.length, cardHtml);
                 } else {
-                    message.mes = `${message.mes}\n\n${imgHtml}\n\n`;
+                    message.mes = `${message.mes}\n\n${cardHtml}\n\n`;
                 }
+                saveMessageSlotMeta(message, {
+                    url: savedUrl,
+                    finalPrompt,
+                    sceneText,
+                    markerNote: target.note || '',
+                    width: result.request?.meta?.width ?? sz.width,
+                    height: result.request?.meta?.height ?? sz.height,
+                });
                 syncMessageSwipe(message);
 
                 pushHistory({
@@ -1645,10 +1878,18 @@ async function processMessageMarkers(messageIndex, opts = {}) {
                     unseenCount++;
                 }
             } catch (stepErr) {
-                const errHtml = `<div class="cig-inline-error">配图生成失败：${escapeHtml(String(stepErr?.message || stepErr).slice(0, 90))}</div>`;
+                const errHtml = buildInlineErrorCardHtml(stepErr?.message || stepErr);
                 const phIdx = message.mes.indexOf(placeholderHtml);
                 if (phIdx !== -1) {
                     message.mes = replaceMarkerRange(message.mes, phIdx, phIdx + placeholderHtml.length, errHtml);
+                    saveMessageSlotMeta(message, {
+                        url: '',
+                        finalPrompt,
+                        sceneText,
+                        markerNote: target.note || '',
+                        width: sz.width,
+                        height: sz.height,
+                    });
                     syncMessageSwipe(message);
                     ctx.updateMessageBlock?.(messageIndex, message, { rerenderMessage: true });
                     await ctx.saveChat?.();

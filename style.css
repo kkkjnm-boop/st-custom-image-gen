@@ -709,51 +709,83 @@
     gap: 4px;
 }
 
+/* Inline card wrapper inside chat messages (supports both raw .cig-* and SillyTavern DOMPurify .custom-cig-*) */
+.cig-inline-card,
+.custom-cig-inline-card {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+    margin: 14px auto;
+    padding: 10px;
+    max-width: min(100%, 480px);
+    border-radius: 14px;
+    background: linear-gradient(145deg, rgba(28, 35, 54, 0.72), rgba(15, 19, 30, 0.84));
+    border: 1px solid rgba(110, 168, 254, 0.3);
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+    box-sizing: border-box;
+}
+
 /* Inline generated image inside chat messages (click to fullscreen) */
-.cig-inline-img {
+.cig-inline-img,
+.custom-cig-inline-img {
     display: block;
-    margin: 12px auto;
+    margin: 0 auto;
+    width: auto;
     max-width: 100%;
-    max-height: 72vh;
+    max-height: 70vh;
     object-fit: contain;
     border-radius: 10px;
-    cursor: zoom-in;
+    cursor: zoom-in !important;
     box-shadow: 0 6px 22px rgba(0, 0, 0, 0.36);
     transition: transform 0.16s ease, box-shadow 0.16s ease;
 }
 
-.cig-inline-img:hover {
-    transform: translateY(-1px);
-    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.48);
+.cig-inline-img:hover,
+.custom-cig-inline-img:hover {
+    transform: translateY(-1px) scale(1.005);
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.5);
 }
 
 /* Inline loading placeholder right at the marker position */
-.cig-inline-loading {
+.cig-inline-loading,
+.custom-cig-inline-loading {
     display: flex;
+    flex-direction: column;
     align-items: center;
     justify-content: center;
     gap: 10px;
-    margin: 12px auto;
-    padding: 13px 18px;
-    max-width: 340px;
-    border-radius: 12px;
+    width: 100%;
+    min-height: 118px;
+    padding: 18px 16px;
+    border-radius: 10px;
     font-size: 0.88em;
     font-weight: 500;
-    color: inherit;
-    background: linear-gradient(135deg, rgba(91, 141, 239, 0.16), rgba(91, 141, 239, 0.06));
-    border: 1px dashed rgba(110, 168, 254, 0.5);
-    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.18);
+    color: rgba(235, 243, 255, 0.94);
+    background: linear-gradient(135deg, rgba(91, 141, 239, 0.16), rgba(91, 141, 239, 0.05));
+    border: 1px dashed rgba(138, 180, 248, 0.52);
+    box-sizing: border-box;
     user-select: none;
 }
 
-.cig-inline-spinner {
-    width: 16px;
-    height: 16px;
+.cig-inline-spinner,
+.custom-cig-inline-spinner {
+    display: inline-block;
+    width: 24px;
+    height: 24px;
     border-radius: 50%;
-    border: 2px solid rgba(138, 180, 248, 0.28);
+    border: 2.5px solid rgba(138, 180, 248, 0.24);
     border-top-color: #8ab4f8;
+    border-right-color: #5b8def;
     animation: cig-spin 0.85s linear infinite;
     flex-shrink: 0;
+}
+
+.cig-inline-label,
+.custom-cig-inline-label {
+    letter-spacing: 0.2px;
+    text-align: center;
+    opacity: 0.92;
 }
 
 @keyframes cig-spin {
@@ -762,17 +794,68 @@
     }
 }
 
-.cig-inline-error {
+.cig-inline-error,
+.custom-cig-inline-error {
     display: block;
-    margin: 10px auto;
-    padding: 8px 14px;
-    max-width: 380px;
+    width: 100%;
+    padding: 10px 14px;
     border-radius: 10px;
-    font-size: 0.82em;
+    font-size: 0.83em;
     text-align: center;
     background: rgba(229, 83, 75, 0.14);
     border: 1px solid rgba(229, 83, 75, 0.42);
     color: #ffb4ae;
+    box-sizing: border-box;
+}
+
+/* Action buttons bar beneath the inline image / error card */
+.cig-inline-actions,
+.custom-cig-inline-actions {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    width: 100%;
+    padding-top: 2px;
+}
+
+.cig-inline-btn,
+.custom-cig-inline-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    padding: 5px 12px;
+    border-radius: 999px;
+    font-size: 0.78em;
+    font-weight: 500;
+    line-height: 1.3;
+    color: rgba(240, 245, 255, 0.92);
+    background: rgba(255, 255, 255, 0.08);
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    cursor: pointer !important;
+    user-select: none;
+    transition: background 0.15s ease, border-color 0.15s ease, transform 0.1s ease;
+}
+
+.cig-inline-btn:hover,
+.custom-cig-inline-btn:hover {
+    background: rgba(255, 255, 255, 0.16);
+    border-color: rgba(138, 180, 248, 0.6);
+    transform: translateY(-1px);
+}
+
+.cig-inline-btn-accent,
+.custom-cig-inline-btn-accent {
+    background: rgba(91, 141, 239, 0.24);
+    border-color: rgba(110, 168, 254, 0.55);
+}
+
+.cig-inline-btn-accent:hover,
+.custom-cig-inline-btn-accent:hover {
+    background: rgba(91, 141, 239, 0.4);
+    border-color: rgba(138, 180, 248, 0.85);
 }
 
 /* Fullscreen image lightbox overlay */
