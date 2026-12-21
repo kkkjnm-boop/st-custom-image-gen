@@ -1,53 +1,59 @@
 import {
     API_TYPES,
     DEFAULT_API_PROFILES,
+    DEFAULT_INJECT_TEMPLATE,
+    DEFAULT_MARKER_TOKEN,
+    DEFAULT_PROMPT_API,
     DEFAULT_PROMPT_PRESETS,
     DEFAULT_SETTINGS,
     DEFAULT_SNIPPETS,
     EXTENSION_FOLDER,
     INSERT_MODES,
     MODULE_NAME,
+    PROMPT_API_MODES,
     cloneData,
     escapeHtml,
     makeId,
 } from './modules/defaults.js';
 import {
     alignTo16,
+    extractContextAroundMarker,
+    findImageMarkers,
     parseExternalPromptInput,
     parseSize,
+    replaceMarkerRange,
 } from './modules/parsers.js';
 import {
+    collectCharacterNegativeHints,
+    createCharacterProfile,
+    formatCharacterProfilesForLLM,
+    getActiveOutfitText,
+    matchCharacterProfiles,
+} from './modules/characters.js';
+import {
     buildFinalPrompt,
+    callPromptLLM,
     enhancePromptWithLLM,
+    extractCharacterProfileWithLLM,
     generateImage,
     persistImageToServer,
 } from './modules/api.js';
 
-const MSG_BTN_CLASS = 'cig-msg-btn';
-const INPUT_BTN_ID = 'cig_input_quick_btn';
 const INJECT_PROMPT_KEY = 'cig_auto_tag_inject';
 
 let initialized = false;
 let lastParsedImport = null;
-let studioMessageIndex = null;
 let activeAbortController = null;
 let isGenerating = false;
 let unseenCount = 0;
+let activeCharacterId = '';
+let selectedStudioCharIds = new Set();
+const processingMessages = new Set();
 
-/**
- * Retrieve the live SillyTavern context.
- * @returns {any}
- */
 function getCtx() {
     return globalThis.SillyTavern?.getContext?.() || null;
 }
 
-/**
- * Show a toast notification using SillyTavern's toastr if available.
- * @param {'info'|'success'|'warning'|'error'} type
- * @param {string} message
- * @param {string} [title]
- */
 function notify(type, message, title = '生图助手') {
     const t = globalThis.toastr;
     if (t && typeof t[type] === 'function') {
@@ -57,10 +63,6 @@ function notify(type, message, title = '生图助手') {
     }
 }
 
-/**
- * Initialize or retrieve persistent extension settings.
- * @returns {typeof DEFAULT_SETTINGS & Record<string, any>}
- */
 function getSettings() {
     const ctx = getCtx();
     if (!ctx?.extensionSettings) {
@@ -75,6 +77,15 @@ function getSettings() {
             settings[key] = cloneData(value);
         }
     }
+    if (!settings.promptApi || typeof settings.promptApi !== 'object') {
+        settings.promptApi = cloneData(DEFAULT_PROMPT_API);
+    } else {
+        for (const [k, v] of Object.entries(DEFAULT_PROMPT_API)) {
+            if (!Object.hasOwn(settings.promptApi, k)) {
+                settings.promptApi[k] = cloneData(v);
+            }
+        }
+    }
     if (!Array.isArray(settings.apiProfiles) || settings.apiProfiles.length === 0) {
         settings.apiProfiles = cloneData(DEFAULT_API_PROFILES);
     }
@@ -84,15 +95,20 @@ function getSettings() {
     if (!Array.isArray(settings.promptSnippets)) {
         settings.promptSnippets = cloneData(DEFAULT_SNIPPETS);
     }
+    if (!Array.isArray(settings.characterProfiles)) {
+        settings.characterProfiles = [];
+    }
     if (!Array.isArray(settings.history)) {
         settings.history = [];
+    }
+    if (!settings.markerToken || !String(settings.markerToken).trim()) {
+        settings.markerToken = DEFAULT_MARKER_TOKEN;
     }
     return settings;
 }
 
 function saveSettings() {
-    const ctx = getCtx();
-    ctx?.saveSettingsDebounced?.();
+    getCtx()?.saveSettingsDebounced?.();
 }
 
 function getActiveApiProfile() {
@@ -103,6 +119,15 @@ function getActiveApiProfile() {
 function getActivePreset() {
     const s = getSettings();
     return s.promptPresets.find(p => p.id === s.activePresetId) || s.promptPresets[0];
+}
+
+function getActiveCharacter() {
+    const s = getSettings();
+    if (!s.characterProfiles.length) return null;
+    const found = s.characterProfiles.find(c => c.id === activeCharacterId);
+    if (found) return found;
+    activeCharacterId = s.characterProfiles[0].id;
+    return s.characterProfiles[0];
 }
 
 function downloadTextFile(filename, content, mime = 'application/json;charset=utf-8') {
@@ -183,13 +208,9 @@ async function askConfirm(title, message) {
     return window.confirm(`${title}\n${message}`);
 }
 
-/**
- * Push a generated image record into history and refresh gallery.
- * @param {object} entry
- */
 function pushHistory(entry) {
     const s = getSettings();
-    const limit = Math.max(5, Math.min(200, Number(s.maxHistory) || 30));
+    const limit = Math.max(5, Math.min(200, Number(s.maxHistory) || 40));
     s.history.unshift({
         id: makeId('hist'),
         createdAt: Date.now(),
@@ -203,17 +224,11 @@ function pushHistory(entry) {
 }
 
 /**
- * Attach an image URL/path to a SillyTavern chat message and save the chat.
- * @param {number} messageIndex
- * @param {string} imageUrl
- * @param {string} caption
- * @returns {Promise<boolean>}
+ * Append or insert a generated image into a message (used by Studio/Gallery manual insert).
  */
 async function attachImageToMessage(messageIndex, imageUrl, caption = '') {
     const s = getSettings();
-    if (s.insertMode === INSERT_MODES.GALLERY_ONLY) {
-        return false;
-    }
+    if (s.insertMode === INSERT_MODES.GALLERY_ONLY) return false;
     const ctx = getCtx();
     if (!ctx?.chat || !Array.isArray(ctx.chat) || ctx.chat.length === 0) {
         notify('warning', '当前没有可插入的聊天记录，已保存在历史画廊中');
@@ -229,100 +244,84 @@ async function attachImageToMessage(messageIndex, imageUrl, caption = '') {
     const cleanCaption = String(caption || 'Generated Image').replace(/[\[\]\r\n]+/g, ' ').slice(0, 120);
 
     if (s.insertMode === INSERT_MODES.MEDIA) {
-        if (!message.extra || typeof message.extra !== 'object') {
-            message.extra = {};
-        }
-        if (!Array.isArray(message.extra.media)) {
-            message.extra.media = [];
-        }
-        message.extra.media.push({
-            url: imageUrl,
-            type: 'image',
-            title: cleanCaption,
-            source: 'custom_image_gen',
-        });
-        if (typeof message.extra.media_index !== 'number') {
-            message.extra.media_index = message.extra.media.length - 1;
-        }
-        if (typeof message.extra.media_display !== 'string') {
-            message.extra.media_display = 'gallery';
-        }
-        if (typeof ctx.updateMessageBlock === 'function') {
-            ctx.updateMessageBlock(idx, message, { rerenderMessage: true });
-        }
-        // Fallback for older ST versions that do not render extra.media
-        const mesEl = document.querySelector(`.mes[mesid="${idx}"]`);
-        if (mesEl && !mesEl.querySelector(`img[src="${CSS.escape(imageUrl)}"]`) && !mesEl.querySelector('.mes_media_container img')) {
-            const mdImg = `\n\n![${cleanCaption}](${imageUrl})`;
-            message.mes = `${message.mes || ''}${mdImg}`;
-            if (typeof ctx.updateMessageBlock === 'function') {
-                ctx.updateMessageBlock(idx, message);
-            }
-        }
+        attachMediaEntry(message, imageUrl, cleanCaption);
+        ctx.updateMessageBlock?.(idx, message, { rerenderMessage: true });
+    } else if (s.insertMode === INSERT_MODES.INLINE_HTML) {
+        message.mes = `${message.mes || ''}\n\n<img class="cig-inline-img" src="${escapeHtml(imageUrl)}" alt="${escapeHtml(cleanCaption)}" />`;
+        ctx.updateMessageBlock?.(idx, message);
     } else {
-        const mdImg = `\n\n![${cleanCaption}](${imageUrl})`;
-        message.mes = `${message.mes || ''}${mdImg}`;
-        if (typeof ctx.updateMessageBlock === 'function') {
-            ctx.updateMessageBlock(idx, message);
-        }
+        message.mes = `${message.mes || ''}\n\n![${cleanCaption}](${imageUrl})`;
+        ctx.updateMessageBlock?.(idx, message);
     }
 
-    if (typeof ctx.saveChat === 'function') {
-        await ctx.saveChat();
-    }
+    await ctx.saveChat?.();
     return true;
 }
 
+function attachMediaEntry(message, imageUrl, caption) {
+    if (!message.extra || typeof message.extra !== 'object') {
+        message.extra = {};
+    }
+    if (!Array.isArray(message.extra.media)) {
+        message.extra.media = [];
+    }
+    message.extra.media.push({
+        url: imageUrl,
+        type: 'image',
+        title: caption,
+        source: 'custom_image_gen',
+    });
+    if (typeof message.extra.media_index !== 'number') {
+        message.extra.media_index = message.extra.media.length - 1;
+    }
+    if (typeof message.extra.media_display !== 'string') {
+        message.extra.media_display = 'gallery';
+    }
+}
+
 /**
- * Sync the optional prompt injection rule into SillyTavern's prompt builder.
+ * Sync the unique marker instruction into SillyTavern's prompt injection slot.
  */
 function syncPromptInjection() {
     const ctx = getCtx();
     if (typeof ctx?.setExtensionPrompt !== 'function') return;
     const s = getSettings();
-    if (s.enabled && s.injectPromptToChat && s.injectTemplate.trim()) {
+    const marker = String(s.markerToken || DEFAULT_MARKER_TOKEN).trim();
+    const rawTpl = String(s.injectTemplate || '').trim();
+
+    if (s.enabled && s.injectPromptToChat && rawTpl) {
+        const finalText = rawTpl.replace(/\[\[CIG_IMAGE\]\]/g, marker);
         ctx.setExtensionPrompt(
             INJECT_PROMPT_KEY,
-            s.injectTemplate.trim(),
-            1,
-            Number(s.injectDepth) || 1,
+            finalText,
+            1, // IN_CHAT
+            Math.max(0, Number(s.injectDepth) || 1),
             false,
-            0,
+            0, // SYSTEM
         );
     } else {
         ctx.setExtensionPrompt(INJECT_PROMPT_KEY, '', 1, 1, false, 0);
     }
+
+    const hintEl = document.getElementById('cig_st_marker_hint');
+    if (hintEl) hintEl.textContent = marker;
 }
 
-/**
- * Load an extension HTML template with relative fetch fallback.
- * @param {string} templateName - without .html
- * @returns {Promise<string>}
- */
-async function loadTemplateHtml(templateName) {
+async function loadPanelHtml() {
     const ctx = getCtx();
     if (typeof ctx?.renderExtensionTemplateAsync === 'function') {
         try {
-            return await ctx.renderExtensionTemplateAsync(EXTENSION_FOLDER, templateName, {});
+            return await ctx.renderExtensionTemplateAsync(EXTENSION_FOLDER, 'panel', {});
         } catch (err) {
-            console.warn(`[CustomImageGen] renderExtensionTemplateAsync(${templateName}) 回退至 fetch：`, err);
+            console.warn('[CustomImageGen] renderExtensionTemplateAsync(panel) 回退至 fetch：', err);
         }
     }
-    const url = new URL(`./${templateName}.html`, import.meta.url);
+    const url = new URL('./panel.html', import.meta.url);
     const res = await fetch(url);
-    if (!res.ok) throw new Error(`无法加载 ${templateName}.html (HTTP ${res.status})`);
+    if (!res.ok) throw new Error(`无法加载 panel.html (HTTP ${res.status})`);
     return await res.text();
 }
 
-/**
- * Clamp element coordinates within the current viewport.
- * @param {number} left
- * @param {number} top
- * @param {number} width
- * @param {number} height
- * @param {number} [pad]
- * @returns {{ left: number, top: number }}
- */
 function clampPosition(left, top, width, height, pad = 6) {
     const maxLeft = Math.max(pad, window.innerWidth - width - pad);
     const maxTop = Math.max(pad, window.innerHeight - height - pad);
@@ -332,21 +331,19 @@ function clampPosition(left, top, width, height, pad = 6) {
     };
 }
 
-/**
- * Apply saved floating ball position, visibility, and opacity.
- */
 function syncFloatingBall() {
     const fab = document.getElementById('cig_fab');
     const win = document.getElementById('cig_window');
     if (!fab) return;
     const s = getSettings();
-    const visible = Boolean(s.floatingBallEnabled);
-    fab.classList.toggle('hidden', !visible);
-    fab.style.opacity = String(Math.min(1, Math.max(0.3, Number(s.floatingBallOpacity) || 0.9)));
+
+    // Sole entry: floating icon is always kept accessible
+    fab.classList.remove('hidden');
+    fab.style.opacity = String(Math.min(1, Math.max(0.35, Number(s.floatingBallOpacity) || 0.92)));
     fab.classList.toggle('is-open', Boolean(win && !win.classList.contains('hidden')));
 
     if (s.floatingBallPos && Number.isFinite(s.floatingBallPos.left) && Number.isFinite(s.floatingBallPos.top)) {
-        const { left, top } = clampPosition(s.floatingBallPos.left, s.floatingBallPos.top, 48, 48, 8);
+        const { left, top } = clampPosition(s.floatingBallPos.left, s.floatingBallPos.top, 50, 50, 8);
         fab.style.left = `${left}px`;
         fab.style.top = `${top}px`;
         fab.style.right = 'auto';
@@ -361,10 +358,7 @@ function syncFloatingBall() {
     updateFloatingIndicators();
 }
 
-/**
- * Update spinner/badge state on both the floating ball and window header.
- */
-function updateFloatingIndicators() {
+function updateFloatingIndicators(statusText = '') {
     const icon = document.getElementById('cig_fab_icon');
     const badge = document.getElementById('cig_fab_badge');
     const pill = document.getElementById('cig_win_status_pill');
@@ -387,9 +381,9 @@ function updateFloatingIndicators() {
         }
     }
     if (pill) {
-        if (isGenerating) {
+        if (isGenerating || statusText) {
             pill.classList.remove('hidden');
-            pill.textContent = '生成中...';
+            pill.textContent = statusText || '生成中...';
         } else {
             pill.classList.add('hidden');
             pill.textContent = '';
@@ -397,9 +391,6 @@ function updateFloatingIndicators() {
     }
 }
 
-/**
- * Apply saved position, size, and maximized state to the floating window.
- */
 function applyWindowGeometry() {
     const win = document.getElementById('cig_window');
     if (!win) return;
@@ -414,8 +405,8 @@ function applyWindowGeometry() {
 
     if (isMobile || s.floatingWinMaximized) return;
 
-    const w = Math.min(window.innerWidth * 0.96, Math.max(340, Number(s.floatingWinSize?.width) || 680));
-    const h = Math.min(window.innerHeight * 0.92, Math.max(360, Number(s.floatingWinSize?.height) || 640));
+    const w = Math.min(window.innerWidth * 0.96, Math.max(340, Number(s.floatingWinSize?.width) || 720));
+    const h = Math.min(window.innerHeight * 0.92, Math.max(380, Number(s.floatingWinSize?.height) || 660));
     win.style.width = `${Math.round(w)}px`;
     win.style.height = `${Math.round(h)}px`;
 
@@ -431,32 +422,22 @@ function applyWindowGeometry() {
     win.style.top = `${top}px`;
 }
 
-/**
- * Reset both floating ball and main window to default safe positions.
- */
 function resetFloatingPositions() {
     const s = getSettings();
     s.floatingBallPos = null;
     s.floatingWinPos = null;
-    s.floatingWinSize = { width: 680, height: 640 };
+    s.floatingWinSize = { width: 720, height: 660 };
     s.floatingWinMaximized = false;
-    s.floatingBallEnabled = true;
     saveSettings();
-    const fabCb = document.getElementById('cig_fab_enabled');
-    if (fabCb) fabCb.checked = true;
     syncFloatingBall();
     applyWindowGeometry();
     notify('success', '已重置悬浮球与悬浮窗位置');
 }
 
-/**
- * Switch the active tab inside the floating window.
- * @param {string} tabName - studio | gallery | import | presets | api | chat
- */
 function switchTab(tabName) {
     const win = document.getElementById('cig_window');
     if (!win) return;
-    const valid = new Set(['studio', 'gallery', 'import', 'presets', 'api', 'chat']);
+    const valid = new Set(['studio', 'characters', 'gallery', 'import', 'presets', 'settings']);
     const target = valid.has(tabName) ? tabName : 'studio';
 
     win.querySelectorAll('.cig-tab').forEach(btn => {
@@ -471,21 +452,31 @@ function switchTab(tabName) {
     saveSettings();
 
     if (target === 'gallery') renderGallery();
+    if (target === 'characters') renderCharactersPanel();
     if (target === 'import') renderSnippetList();
-    if (target === 'studio') syncStudioDropdowns();
+    if (target === 'studio') {
+        syncStudioDropdowns();
+        renderStudioCharChips();
+    }
 }
 
-/**
- * Show the unified floating window, optionally targeting a tab or chat message.
- * @param {object} [opts]
- * @param {string} [opts.tab]
- * @param {number|null} [opts.messageIndex]
- * @param {string} [opts.initialPrompt]
- * @param {string} [opts.initialNegative]
- * @param {number} [opts.width]
- * @param {number} [opts.height]
- * @param {boolean} [opts.applyAffixes]
- */
+function switchSettingsSubTab(subName) {
+    const win = document.getElementById('cig_window');
+    if (!win) return;
+    const valid = new Set(['inject', 'prompt_api', 'image_api', 'general']);
+    const target = valid.has(subName) ? subName : 'inject';
+
+    win.querySelectorAll('.cig-subtab').forEach(btn => {
+        btn.classList.toggle('active', btn.dataset.subtab === target);
+    });
+    win.querySelectorAll('.cig-subtab-panel').forEach(panel => {
+        panel.classList.toggle('active', panel.dataset.subpanel === target);
+    });
+
+    getSettings().activeSettingsSubTab = target;
+    saveSettings();
+}
+
 function openFloatingWindow(opts = {}) {
     const win = document.getElementById('cig_window');
     if (!win) return;
@@ -496,42 +487,23 @@ function openFloatingWindow(opts = {}) {
     unseenCount = 0;
     syncFloatingBall();
 
-    const targetTab = opts.tab || (opts.initialPrompt !== undefined || opts.messageIndex !== undefined ? 'studio' : s.activeTab || 'studio');
+    const targetTab = opts.tab || (opts.initialPrompt !== undefined ? 'studio' : s.activeTab || 'studio');
     switchTab(targetTab);
 
-    if (opts.messageIndex !== undefined) {
-        studioMessageIndex = Number.isInteger(opts.messageIndex) ? opts.messageIndex : null;
-        if (studioMessageIndex !== null && opts.initialPrompt === undefined) {
-            const msg = getCtx()?.chat?.[studioMessageIndex];
-            if (msg?.mes) {
-                const promptEl = document.getElementById('cig_st_prompt');
-                if (promptEl) {
-                    promptEl.value = String(msg.mes).replace(/<[^>]+>/g, '').trim().slice(0, 800);
-                }
-            }
-        }
-        syncTargetBar();
-    }
-
     if (opts.initialPrompt !== undefined) {
-        const promptEl = document.getElementById('cig_st_prompt');
-        if (promptEl) promptEl.value = opts.initialPrompt;
+        document.getElementById('cig_st_prompt').value = opts.initialPrompt;
     }
     if (opts.initialNegative !== undefined) {
-        const negEl = document.getElementById('cig_st_neg');
-        if (negEl) negEl.value = opts.initialNegative;
+        document.getElementById('cig_st_neg').value = opts.initialNegative;
     }
     if (opts.width !== undefined) {
-        const wEl = document.getElementById('cig_st_w');
-        if (wEl) wEl.value = alignTo16(opts.width, 1024);
+        document.getElementById('cig_st_w').value = alignTo16(opts.width, 1024);
     }
     if (opts.height !== undefined) {
-        const hEl = document.getElementById('cig_st_h');
-        if (hEl) hEl.value = alignTo16(opts.height, 1024);
+        document.getElementById('cig_st_h').value = alignTo16(opts.height, 1024);
     }
     if (opts.applyAffixes !== undefined) {
-        const affixEl = document.getElementById('cig_st_affix');
-        if (affixEl) affixEl.checked = Boolean(opts.applyAffixes);
+        document.getElementById('cig_st_affix').checked = Boolean(opts.applyAffixes);
     }
 }
 
@@ -552,22 +524,6 @@ function toggleFloatingWindow() {
     }
 }
 
-function syncTargetBar() {
-    const bar = document.getElementById('cig_st_target_bar');
-    const label = document.getElementById('cig_st_target_label');
-    if (!bar || !label) return;
-    if (studioMessageIndex !== null && studioMessageIndex >= 0) {
-        bar.classList.remove('hidden');
-        label.textContent = `当前目标：第 ${studioMessageIndex + 1} 条消息（扩写与插入将绑定该消息）`;
-    } else {
-        bar.classList.add('hidden');
-        label.textContent = '';
-    }
-}
-
-/**
- * Keep Studio API / Preset / Snippet dropdowns synced with latest settings.
- */
 function syncStudioDropdowns() {
     const s = getSettings();
     const apiSel = document.getElementById('cig_st_api');
@@ -602,23 +558,110 @@ function syncStudioDropdowns() {
     }
 }
 
-/**
- * Initialize Studio defaults (negative prompt, size, affixes) from active preset/API.
- */
+function renderStudioCharChips() {
+    const s = getSettings();
+    const wrap = document.getElementById('cig_st_char_chips');
+    if (!wrap) return;
+
+    if (!s.characterProfiles.length) {
+        wrap.innerHTML = `<span class="cig-hint">尚未记录角色档案，可点击右侧「管理角色档案」新建或从角色卡提取。</span>`;
+        return;
+    }
+
+    // Drop stale selections
+    const validIds = new Set(s.characterProfiles.map(c => c.id));
+    for (const id of [...selectedStudioCharIds]) {
+        if (!validIds.has(id)) selectedStudioCharIds.delete(id);
+    }
+
+    wrap.innerHTML = s.characterProfiles
+        .map(c => {
+            const active = selectedStudioCharIds.has(c.id);
+            const outfit = getActiveOutfitText(c);
+            const label = c.name || '未命名';
+            return `<button type="button" class="cig-chip ${active ? 'active' : ''}" data-char-chip="${escapeHtml(c.id)}" title="${escapeHtml(outfit ? `当前穿搭：${outfit}` : '点击选中/取消附加')}">
+                <i class="fa-solid ${active ? 'fa-check' : 'fa-user'}"></i> ${escapeHtml(label)}
+            </button>`;
+        })
+        .join('');
+}
+
 function applyPresetDefaultsToStudio(preset) {
     if (!preset) return;
-    const negEl = document.getElementById('cig_st_neg');
-    const affixEl = document.getElementById('cig_st_affix');
-    const wEl = document.getElementById('cig_st_w');
-    const hEl = document.getElementById('cig_st_h');
-
-    if (negEl) negEl.value = preset.negativePrompt || '';
-    if (affixEl) affixEl.checked = !preset.rawMode;
-    if (preset.recommendedSize && wEl && hEl) {
+    document.getElementById('cig_st_neg').value = preset.negativePrompt || '';
+    document.getElementById('cig_st_affix').checked = !preset.rawMode;
+    if (preset.recommendedSize) {
         const sz = parseSize(preset.recommendedSize);
-        wEl.value = sz.width;
-        hEl.value = sz.height;
+        document.getElementById('cig_st_w').value = sz.width;
+        document.getElementById('cig_st_h').value = sz.height;
     }
+}
+
+function renderCharactersPanel() {
+    const s = getSettings();
+    const sel = document.getElementById('cig_char_select');
+    const emptyEl = document.getElementById('cig_char_empty');
+    const editorEl = document.getElementById('cig_char_editor');
+    if (!sel || !emptyEl || !editorEl) return;
+
+    if (!s.characterProfiles.length) {
+        sel.innerHTML = `<option value="">（暂无角色档案）</option>`;
+        emptyEl.classList.remove('hidden');
+        editorEl.classList.add('hidden');
+        renderStudioCharChips();
+        return;
+    }
+
+    emptyEl.classList.add('hidden');
+    editorEl.classList.remove('hidden');
+
+    const cur = getActiveCharacter();
+    sel.innerHTML = s.characterProfiles
+        .map(c => `<option value="${escapeHtml(c.id)}">${escapeHtml(c.name)}${c.enabled === false ? ' [停用]' : ''}</option>`)
+        .join('');
+    sel.value = cur.id;
+
+    document.getElementById('cig_char_enabled').checked = cur.enabled !== false;
+    document.getElementById('cig_char_name').value = cur.name || '';
+    document.getElementById('cig_char_aliases').value = cur.aliases || '';
+    document.getElementById('cig_char_appearance').value = cur.appearance || '';
+    document.getElementById('cig_char_features').value = cur.features || '';
+    document.getElementById('cig_char_neg').value = cur.negativeHints || '';
+    document.getElementById('cig_char_notes').value = cur.notes || '';
+
+    renderOutfitsSubpanel(cur);
+    renderStudioCharChips();
+}
+
+function renderOutfitsSubpanel(charProfile) {
+    const sel = document.getElementById('cig_outfit_select');
+    const desc = document.getElementById('cig_outfit_desc');
+    if (!sel || !desc || !charProfile) return;
+
+    if (!Array.isArray(charProfile.outfits)) {
+        charProfile.outfits = [];
+    }
+    if (charProfile.outfits.length === 0) {
+        const initOutfit = {
+            id: makeId('outfit'),
+            name: '日常穿搭',
+            description: charProfile.outfit || '',
+        };
+        charProfile.outfits.push(initOutfit);
+        charProfile.activeOutfitId = initOutfit.id;
+    }
+    if (!charProfile.outfits.some(o => o.id === charProfile.activeOutfitId)) {
+        charProfile.activeOutfitId = charProfile.outfits[0].id;
+    }
+
+    sel.innerHTML = charProfile.outfits
+        .map(o => `<option value="${escapeHtml(o.id)}">${escapeHtml(o.name)}</option>`)
+        .join('');
+    sel.value = charProfile.activeOutfitId;
+
+    const activeOutfit = charProfile.outfits.find(o => o.id === charProfile.activeOutfitId);
+    desc.value = activeOutfit?.description || '';
+    charProfile.outfit = activeOutfit?.description || '';
 }
 
 function renderApiPanel() {
@@ -679,28 +722,45 @@ function renderPresetPanel() {
     syncStudioDropdowns();
 }
 
-function renderChatPanel() {
+function renderSettingsPanels() {
     const s = getSettings();
-    document.getElementById('cig_enabled').checked = Boolean(s.enabled);
-    document.getElementById('cig_fab_enabled').checked = Boolean(s.floatingBallEnabled);
-    document.getElementById('cig_fab_opacity').value = String(s.floatingBallOpacity ?? 0.9);
-    const opLabel = document.getElementById('cig_fab_opacity_val');
-    if (opLabel) opLabel.textContent = `${Math.round((Number(s.floatingBallOpacity) || 0.9) * 100)}%`;
+    const papi = s.promptApi || DEFAULT_PROMPT_API;
 
-    document.getElementById('cig_insert_mode').value = s.insertMode || INSERT_MODES.MEDIA;
-    document.getElementById('cig_save_to_server').checked = Boolean(s.saveToServer);
-    document.getElementById('cig_show_msg_btn').checked = Boolean(s.showMessageButton);
-    document.getElementById('cig_show_input_btn').checked = Boolean(s.showInputButton);
-    document.getElementById('cig_max_history').value = s.maxHistory ?? 30;
-    document.getElementById('cig_llm_ctx_count').value = s.llmContextMessages ?? 4;
-    document.getElementById('cig_llm_use_ctx').checked = Boolean(s.llmUseChatContext);
-    document.getElementById('cig_auto_detect').checked = Boolean(s.autoDetectTag);
-    document.getElementById('cig_auto_regex').value = s.autoTagRegex || '';
-    document.getElementById('cig_strip_tag').checked = Boolean(s.stripDetectedTag);
+    // Inject & Marker
+    document.getElementById('cig_enabled').checked = Boolean(s.enabled);
     document.getElementById('cig_inject_prompt').checked = Boolean(s.injectPromptToChat);
-    document.getElementById('cig_inject_template').value = s.injectTemplate || '';
-    const depthLabel = document.getElementById('cig_inject_depth_val');
-    if (depthLabel) depthLabel.textContent = String(s.injectDepth ?? 1);
+    document.getElementById('cig_auto_detect').checked = Boolean(s.autoDetectTag);
+    document.getElementById('cig_auto_include_chars').checked = Boolean(s.autoIncludeCharacterProfiles);
+    document.getElementById('cig_marker_token').value = s.markerToken || DEFAULT_MARKER_TOKEN;
+    document.getElementById('cig_inject_depth').value = s.injectDepth ?? 1;
+    document.getElementById('cig_inject_template').value = s.injectTemplate || DEFAULT_INJECT_TEMPLATE;
+    document.getElementById('cig_ctx_before').value = s.contextBeforeChars ?? 700;
+    document.getElementById('cig_ctx_after').value = s.contextAfterChars ?? 220;
+    document.getElementById('cig_max_per_msg').value = s.maxImagesPerMessage ?? 2;
+    document.getElementById('cig_insert_mode').value = s.insertMode || INSERT_MODES.INLINE_MARKDOWN;
+
+    // Standalone Prompt API
+    document.getElementById('cig_papi_mode').value = papi.mode || PROMPT_API_MODES.STANDALONE;
+    document.getElementById('cig_papi_url').value = papi.baseUrl || '';
+    document.getElementById('cig_papi_key').value = papi.apiKey || '';
+    document.getElementById('cig_papi_model').value = papi.model || '';
+    document.getElementById('cig_papi_timeout').value = papi.timeoutSec ?? 60;
+    document.getElementById('cig_papi_temp').value = papi.temperature ?? 0.4;
+    document.getElementById('cig_papi_max_tokens').value = papi.maxTokens ?? 1024;
+    document.getElementById('cig_papi_headers').value = papi.headersJson || '{}';
+    document.getElementById('cig_papi_proxy').checked = Boolean(papi.useCorsProxy);
+    document.getElementById('cig_papi_standalone_block')?.classList.toggle('hidden', papi.mode !== PROMPT_API_MODES.STANDALONE);
+    document.getElementById('cig_llm_use_ctx').checked = Boolean(s.llmUseChatContext);
+    document.getElementById('cig_llm_ctx_count').value = s.llmContextMessages ?? 4;
+
+    // General
+    document.getElementById('cig_fab_opacity').value = String(s.floatingBallOpacity ?? 0.92);
+    const opLabel = document.getElementById('cig_fab_opacity_val');
+    if (opLabel) opLabel.textContent = `${Math.round((Number(s.floatingBallOpacity) || 0.92) * 100)}%`;
+    document.getElementById('cig_save_to_server').checked = Boolean(s.saveToServer);
+    document.getElementById('cig_max_history').value = s.maxHistory ?? 40;
+
+    switchSettingsSubTab(s.activeSettingsSubTab || 'inject');
 }
 
 function renderSnippetList() {
@@ -739,16 +799,12 @@ function renderSnippetList() {
                     <button type="button" class="menu_button cig-btn-sm" data-snip-act="studio">
                         <i class="fa-solid fa-wand-magic-sparkles"></i> 生图
                     </button>
-                    <button type="button" class="menu_button cig-btn-sm" data-snip-act="prefix" title="追加到当前预设前置词">
-                        +前置
-                    </button>
-                    <button type="button" class="menu_button cig-btn-sm" data-snip-act="suffix" title="追加到当前预设后置词">
-                        +后置
-                    </button>
-                    <button type="button" class="menu_button cig-btn-sm" data-snip-act="copy" title="复制提示词">
+                    <button type="button" class="menu_button cig-btn-sm" data-snip-act="prefix">+前置</button>
+                    <button type="button" class="menu_button cig-btn-sm" data-snip-act="suffix">+后置</button>
+                    <button type="button" class="menu_button cig-btn-sm" data-snip-act="copy">
                         <i class="fa-solid fa-copy"></i>
                     </button>
-                    <button type="button" class="menu_button cig-btn-sm" data-snip-act="delete" title="删除片段">
+                    <button type="button" class="menu_button cig-btn-sm" data-snip-act="delete">
                         <i class="fa-solid fa-trash"></i>
                     </button>
                 </div>
@@ -835,9 +891,6 @@ function updateImportPreview(fileName = '') {
     return parsed;
 }
 
-/**
- * Enable pointer-based dragging on the floating ball (distinguishing click vs drag).
- */
 function setupFabDragging() {
     const fab = document.getElementById('cig_fab');
     if (!fab) return;
@@ -868,7 +921,7 @@ function setupFabDragging() {
         if (!moved && Math.hypot(dx, dy) < 5) return;
         moved = true;
         fab.classList.add('dragging');
-        const { left, top } = clampPosition(origLeft + dx, origTop + dy, fab.offsetWidth || 48, fab.offsetHeight || 48, 8);
+        const { left, top } = clampPosition(origLeft + dx, origTop + dy, fab.offsetWidth || 50, fab.offsetHeight || 50, 8);
         fab.style.left = `${left}px`;
         fab.style.top = `${top}px`;
         fab.style.right = 'auto';
@@ -894,9 +947,6 @@ function setupFabDragging() {
     fab.addEventListener('pointercancel', endDrag);
 }
 
-/**
- * Enable pointer-based dragging on the floating window header + resize persistence.
- */
 function setupWindowDraggingAndResize() {
     const win = document.getElementById('cig_window');
     const header = document.getElementById('cig_win_header');
@@ -950,7 +1000,6 @@ function setupWindowDraggingAndResize() {
     header.addEventListener('pointerup', endDrag);
     header.addEventListener('pointercancel', endDrag);
 
-    // Double click header toggles maximize
     header.addEventListener('dblclick', e => {
         if (e.target.closest('button')) return;
         const s = getSettings();
@@ -959,7 +1008,6 @@ function setupWindowDraggingAndResize() {
         applyWindowGeometry();
     });
 
-    // Persist manual resize on desktop
     if (typeof ResizeObserver === 'function') {
         let resizeTimer = null;
         const ro = new ResizeObserver(() => {
@@ -977,7 +1025,6 @@ function setupWindowDraggingAndResize() {
         ro.observe(win);
     }
 
-    // Re-clamp on viewport resize
     window.addEventListener('resize', () => {
         syncFloatingBall();
         if (!win.classList.contains('hidden')) {
@@ -985,7 +1032,6 @@ function setupWindowDraggingAndResize() {
         }
     });
 
-    // ESC closes floating window if no modal dialog sits above it
     document.addEventListener('keydown', e => {
         if (e.key !== 'Escape') return;
         if (win.classList.contains('hidden')) return;
@@ -994,21 +1040,313 @@ function setupWindowDraggingAndResize() {
     });
 }
 
-/**
- * Bind events inside the minimal Extensions drawer launcher card.
- */
-function bindLauncherEvents() {
-    document.getElementById('cig_launcher_open_btn')?.addEventListener('click', () => {
-        openFloatingWindow();
-    });
-    document.getElementById('cig_launcher_reset_pos_btn')?.addEventListener('click', () => {
-        resetFloatingPositions();
-    });
+function getHintNamesFromContext(message) {
+    const ctx = getCtx();
+    const names = [];
+    if (message?.name) names.push(message.name);
+    if (ctx?.name2) names.push(ctx.name2);
+    if (ctx?.characters && ctx.characterId !== undefined && ctx.characters[ctx.characterId]?.name) {
+        names.push(ctx.characters[ctx.characterId].name);
+    }
+    return [...new Set(names.filter(Boolean))];
 }
 
 /**
- * Bind all interactions inside the unified floating window.
+ * Core automated pipeline:
+ * Detect unique markers in message -> extract surrounding prose -> match character appearance/outfit
+ * -> call plugin prompt LLM API -> call image generation API -> replace marker in-place inside prose.
+ * @param {number} messageIndex
+ * @param {{ forceManual?: boolean }} [opts]
  */
+async function processMessageMarkers(messageIndex, opts = {}) {
+    const s = getSettings();
+    if (!opts.forceManual && (!s.enabled || !s.autoDetectTag)) return 0;
+
+    const ctx = getCtx();
+    const message = ctx?.chat?.[messageIndex];
+    if (!message || message.is_user || !message.mes) return 0;
+    if (processingMessages.has(messageIndex)) return 0;
+
+    const markerToken = String(s.markerToken || DEFAULT_MARKER_TOKEN).trim();
+    const initialMarkers = findImageMarkers(message.mes, markerToken);
+    if (initialMarkers.length === 0) {
+        if (opts.forceManual) {
+            notify('info', `最新回复中未检测到标记 ${markerToken}`);
+        }
+        return 0;
+    }
+
+    processingMessages.add(messageIndex);
+    isGenerating = true;
+    const maxCount = Math.max(1, Math.min(5, Number(s.maxImagesPerMessage) || 2));
+    const totalToProcess = Math.min(initialMarkers.length, maxCount);
+    const profile = getActiveApiProfile();
+    const preset = getActivePreset();
+    const sz = parseSize(preset.recommendedSize, profile.width, profile.height);
+    let generatedCount = 0;
+
+    try {
+        for (let i = 0; i < totalToProcess; i++) {
+            const currentMarkers = findImageMarkers(message.mes, markerToken);
+            if (currentMarkers.length === 0) break;
+            const target = currentMarkers[0];
+
+            updateFloatingIndicators(`识标 ${i + 1}/${totalToProcess}...`);
+            notify('info', `检测到标记，正在用插件 API 识别正文并生成提示词 (${i + 1}/${totalToProcess})...`);
+
+            const sceneText = extractContextAroundMarker(
+                message.mes,
+                target.start,
+                target.end,
+                s.contextBeforeChars ?? 700,
+                s.contextAfterChars ?? 220,
+                markerToken,
+            );
+
+            let matchedChars = [];
+            let charContext = '';
+            let charNeg = '';
+            if (s.autoIncludeCharacterProfiles && s.characterProfiles.length > 0) {
+                matchedChars = matchCharacterProfiles(
+                    s.characterProfiles,
+                    `${sceneText}\n${target.note || ''}`,
+                    getHintNamesFromContext(message),
+                );
+                charContext = formatCharacterProfilesForLLM(matchedChars);
+                charNeg = collectCharacterNegativeHints(matchedChars);
+            }
+
+            const craftedPrompt = await enhancePromptWithLLM({
+                promptApi: s.promptApi,
+                sourceText: sceneText,
+                markerNote: target.note,
+                characterContextText: charContext,
+                systemPrompt: preset.systemPrompt,
+                useChatContext: s.llmUseChatContext,
+                contextMessages: s.llmContextMessages,
+                messageIndex,
+            });
+
+            const finalPrompt = buildFinalPrompt(craftedPrompt, preset);
+            const finalNeg = [preset.negativePrompt || '', charNeg].filter(Boolean).join(', ');
+
+            updateFloatingIndicators(`生图 ${i + 1}/${totalToProcess}...`);
+            const result = await generateImage({
+                profile,
+                prompt: finalPrompt,
+                negativePrompt: finalNeg,
+                width: sz.width,
+                height: sz.height,
+                n: 1,
+            });
+
+            const savedUrl = await persistImageToServer(result.images[0], s.saveToServer);
+            const cleanAlt = (target.note || finalPrompt).replace(/[\[\]\r\n]+/g, ' ').slice(0, 80);
+
+            // Re-locate target marker safely before replacing
+            const freshMarkers = findImageMarkers(message.mes, markerToken);
+            if (freshMarkers.length > 0) {
+                const m = freshMarkers[0];
+                if (s.insertMode === INSERT_MODES.INLINE_HTML) {
+                    message.mes = replaceMarkerRange(
+                        message.mes,
+                        m.start,
+                        m.end,
+                        `\n\n<img class="cig-inline-img" src="${escapeHtml(savedUrl)}" alt="${escapeHtml(cleanAlt)}" />\n\n`,
+                    );
+                } else if (s.insertMode === INSERT_MODES.MEDIA) {
+                    message.mes = replaceMarkerRange(message.mes, m.start, m.end, '').replace(/\n{3,}/g, '\n\n').trim();
+                    attachMediaEntry(message, savedUrl, cleanAlt);
+                } else if (s.insertMode === INSERT_MODES.GALLERY_ONLY) {
+                    message.mes = replaceMarkerRange(message.mes, m.start, m.end, '').replace(/\n{3,}/g, '\n\n').trim();
+                } else {
+                    // default: inline_markdown right where the marker stood!
+                    message.mes = replaceMarkerRange(message.mes, m.start, m.end, `\n\n![${cleanAlt}](${savedUrl})\n\n`);
+                }
+            }
+
+            pushHistory({
+                url: savedUrl,
+                prompt: finalPrompt,
+                negativePrompt: finalNeg,
+                presetName: `${preset.name} (自动)`,
+                profileName: profile.name,
+                size: `${sz.width}x${sz.height}`,
+                characters: matchedChars.map(c => c.name),
+            });
+
+            if (s.insertMode === INSERT_MODES.MEDIA) {
+                ctx.updateMessageBlock?.(messageIndex, message, { rerenderMessage: true });
+            } else {
+                ctx.updateMessageBlock?.(messageIndex, message);
+            }
+            await ctx.saveChat?.();
+
+            generatedCount++;
+            const win = document.getElementById('cig_window');
+            if (win?.classList.contains('hidden')) {
+                unseenCount++;
+            }
+        }
+
+        if (generatedCount > 0) {
+            notify('success', `已完成 ${generatedCount} 张配图并插入正文`);
+        }
+        return generatedCount;
+    } catch (err) {
+        console.error('[CustomImageGen] 自动识标生图失败：', err);
+        notify('error', `自动识标生图失败：${err.message}`);
+        return generatedCount;
+    } finally {
+        processingMessages.delete(messageIndex);
+        isGenerating = false;
+        updateFloatingIndicators();
+    }
+}
+
+async function runStudioGeneration() {
+    const genBtn = document.getElementById('cig_st_gen_btn');
+    const cancelBtn = document.getElementById('cig_st_cancel_btn');
+    const preview = document.getElementById('cig_st_preview');
+    const statusEl = document.getElementById('cig_st_status');
+    const rawInput = document.getElementById('cig_st_prompt').value.trim();
+
+    if (!rawInput) {
+        notify('warning', '请先填写正向提示词');
+        return;
+    }
+
+    const s = getSettings();
+    const profile = s.apiProfiles.find(x => x.id === document.getElementById('cig_st_api').value) || getActiveApiProfile();
+    const preset = s.promptPresets.find(x => x.id === document.getElementById('cig_st_preset').value) || getActivePreset();
+    const finalPrompt = buildFinalPrompt(rawInput, preset, {
+        applyAffixes: document.getElementById('cig_st_affix').checked,
+    });
+    const finalNeg = document.getElementById('cig_st_neg').value.trim();
+    const width = alignTo16(document.getElementById('cig_st_w').value, 1024);
+    const height = alignTo16(document.getElementById('cig_st_h').value, 1024);
+    const n = Math.max(1, Math.min(4, Number(document.getElementById('cig_st_n').value) || 1));
+
+    activeAbortController = new AbortController();
+    isGenerating = true;
+    updateFloatingIndicators('生图中...');
+    genBtn.disabled = true;
+    cancelBtn.classList.remove('hidden');
+    preview.innerHTML = `<span class="cig-hint"><i class="fa-solid fa-spinner fa-spin"></i> 正在调用 ${escapeHtml(profile.name)} 生成图片...</span>`;
+    statusEl.textContent = '请求中...';
+
+    try {
+        const result = await generateImage({
+            profile,
+            prompt: finalPrompt,
+            negativePrompt: finalNeg,
+            width,
+            height,
+            n,
+            signal: activeAbortController.signal,
+        });
+
+        const savedUrls = [];
+        for (const img of result.images) {
+            const saved = await persistImageToServer(img, s.saveToServer);
+            savedUrls.push(saved);
+            pushHistory({
+                url: saved,
+                prompt: finalPrompt,
+                negativePrompt: finalNeg,
+                presetName: preset.name,
+                profileName: profile.name,
+                size: `${width}x${height}`,
+            });
+        }
+
+        preview.innerHTML = `
+            <div class="cig-studio-images">
+                ${savedUrls.map((url, i) => `
+                    <div class="cig-studio-img-wrap" data-img-idx="${i}">
+                        <img src="${escapeHtml(url)}" alt="Generated ${i + 1}" />
+                        <div class="cig-row cig-row-wrap">
+                            <button type="button" class="menu_button cig-btn-sm" data-img-act="insert">
+                                <i class="fa-solid fa-paper-plane"></i> 插入最新消息
+                            </button>
+                            <button type="button" class="menu_button cig-btn-sm" data-img-act="download">
+                                <i class="fa-solid fa-download"></i> 下载
+                            </button>
+                        </div>
+                    </div>
+                `).join('')}
+            </div>
+        `;
+
+        preview.querySelectorAll('.cig-studio-img-wrap').forEach(wrap => {
+            const idx = Number(wrap.dataset.imgIdx);
+            const url = savedUrls[idx];
+            wrap.querySelector('img').addEventListener('click', () => openImageLightbox(url, finalPrompt));
+            wrap.querySelector('[data-img-act="insert"]').addEventListener('click', async () => {
+                const ok = await attachImageToMessage(getCtx()?.chat?.length - 1, url, finalPrompt.slice(0, 80));
+                if (ok) notify('success', '已插入最新消息');
+            });
+            wrap.querySelector('[data-img-act="download"]').addEventListener('click', () => {
+                downloadImage(url, `cig_${Date.now()}_${idx + 1}.png`);
+            });
+        });
+
+        const win = document.getElementById('cig_window');
+        if (win?.classList.contains('hidden')) {
+            unseenCount += savedUrls.length;
+        }
+        statusEl.textContent = `生成完成：共 ${savedUrls.length} 张`;
+        notify('success', `生成完成，共 ${savedUrls.length} 张`);
+    } catch (err) {
+        preview.innerHTML = `<span class="cig-preview-warn">生成失败：${escapeHtml(err.message)}</span>`;
+        statusEl.textContent = '失败';
+        if (err.name !== 'AbortError') {
+            notify('error', `生图失败：${err.message}`);
+        }
+    } finally {
+        activeAbortController = null;
+        isGenerating = false;
+        updateFloatingIndicators();
+        genBtn.disabled = false;
+        cancelBtn.classList.add('hidden');
+    }
+}
+
+async function handleImportedFiles(files) {
+    const textarea = document.getElementById('cig_import_textarea');
+    if (files.length === 1) {
+        const file = files[0];
+        const text = await file.text();
+        textarea.value = text;
+        updateImportPreview(file.name);
+        notify('info', `已读取文件：${file.name}（请选择下方导入方式）`);
+        return;
+    }
+
+    const s = getSettings();
+    let totalPresets = 0;
+    let totalSnippets = 0;
+    const splitMode = document.getElementById('cig_import_split_mode')?.value || 'auto';
+
+    for (const file of files) {
+        const text = await file.text();
+        const parsed = parseExternalPromptInput(text, { fileName: file.name, splitMode });
+        if (parsed.presets.length > 0) {
+            s.promptPresets.push(...parsed.presets);
+            totalPresets += parsed.presets.length;
+        }
+        if (parsed.snippets.length > 0) {
+            s.promptSnippets.unshift(...parsed.snippets);
+            totalSnippets += parsed.snippets.length;
+        }
+    }
+
+    saveSettings();
+    renderPresetPanel();
+    renderSnippetList();
+    notify('success', `批量导入完成：${totalPresets} 个预设，${totalSnippets} 条片段`);
+}
+
 function bindPanelEvents() {
     const win = document.getElementById('cig_window');
     if (!win) return;
@@ -1023,15 +1361,45 @@ function bindPanelEvents() {
         applyWindowGeometry();
     });
 
-    // Tabs
+    // Primary tabs
     win.querySelectorAll('.cig-tab').forEach(btn => {
         btn.addEventListener('click', () => switchTab(btn.dataset.tab));
     });
 
-    // Studio tab events
-    document.getElementById('cig_st_clear_target_btn').addEventListener('click', () => {
-        studioMessageIndex = null;
-        syncTargetBar();
+    // Settings sub-tabs
+    win.querySelectorAll('.cig-subtab').forEach(btn => {
+        btn.addEventListener('click', () => switchSettingsSubTab(btn.dataset.subtab));
+    });
+
+    // ---- Studio events ----
+    document.getElementById('cig_st_goto_chars').addEventListener('click', () => switchTab('characters'));
+    document.getElementById('cig_st_scan_btn').addEventListener('click', async () => {
+        const ctx = getCtx();
+        if (!ctx?.chat?.length) {
+            notify('warning', '当前没有聊天记录');
+            return;
+        }
+        let targetIdx = ctx.chat.length - 1;
+        while (targetIdx >= 0 && ctx.chat[targetIdx]?.is_user) {
+            targetIdx--;
+        }
+        if (targetIdx < 0) {
+            notify('warning', '未找到 AI 回复消息');
+            return;
+        }
+        await processMessageMarkers(targetIdx, { forceManual: true });
+    });
+
+    document.getElementById('cig_st_char_chips').addEventListener('click', e => {
+        const chip = e.target.closest('button[data-char-chip]');
+        if (!chip) return;
+        const id = chip.dataset.charChip;
+        if (selectedStudioCharIds.has(id)) {
+            selectedStudioCharIds.delete(id);
+        } else {
+            selectedStudioCharIds.add(id);
+        }
+        renderStudioCharChips();
     });
 
     win.querySelectorAll('button[data-st-size]').forEach(btn => {
@@ -1047,7 +1415,6 @@ function bindPanelEvents() {
         saveSettings();
         renderApiPanel();
     });
-
     document.getElementById('cig_st_preset').addEventListener('change', e => {
         const s = getSettings();
         s.activePresetId = e.target.value;
@@ -1055,7 +1422,6 @@ function bindPanelEvents() {
         renderPresetPanel();
         applyPresetDefaultsToStudio(getActivePreset());
     });
-
     document.getElementById('cig_st_load_snip').addEventListener('click', () => {
         const s = getSettings();
         const id = document.getElementById('cig_st_snippet').value;
@@ -1064,16 +1430,14 @@ function bindPanelEvents() {
         document.getElementById('cig_st_prompt').value = item.prompt;
         if (item.negativePrompt) document.getElementById('cig_st_neg').value = item.negativePrompt;
     });
-
     document.getElementById('cig_st_clear_btn').addEventListener('click', () => {
         document.getElementById('cig_st_prompt').value = '';
         document.getElementById('cig_st_status').textContent = '';
     });
-
     document.getElementById('cig_st_save_snip_btn').addEventListener('click', async () => {
         const promptText = document.getElementById('cig_st_prompt').value.trim();
         if (!promptText) {
-            notify('warning', '请先输入正向提示词');
+            notify('warning', '请先输入提示词');
             return;
         }
         const title = await askInput('保存为片段', '请输入片段标题：', promptText.slice(0, 24));
@@ -1099,38 +1463,302 @@ function bindPanelEvents() {
         const statusEl = document.getElementById('cig_st_status');
         const s = getSettings();
         const preset = s.promptPresets.find(x => x.id === document.getElementById('cig_st_preset').value) || getActivePreset();
+        const selectedChars = s.characterProfiles.filter(c => selectedStudioCharIds.has(c.id));
+        const charContext = formatCharacterProfilesForLLM(selectedChars);
+        const charNeg = collectCharacterNegativeHints(selectedChars);
+
         btn.disabled = true;
-        statusEl.textContent = '正在调用酒馆 LLM 扩写...';
+        isGenerating = true;
+        updateFloatingIndicators('识文生词...');
+        statusEl.textContent = '正在调用插件提示词 API...';
         try {
             const expanded = await enhancePromptWithLLM({
+                promptApi: s.promptApi,
                 sourceText: document.getElementById('cig_st_prompt').value,
+                characterContextText: charContext,
                 systemPrompt: preset.systemPrompt,
                 useChatContext: s.llmUseChatContext,
                 contextMessages: s.llmContextMessages,
-                messageIndex: studioMessageIndex,
             });
             document.getElementById('cig_st_prompt').value = expanded;
-            statusEl.textContent = `扩写完成（${expanded.length} 字符）`;
+            if (charNeg) {
+                const negEl = document.getElementById('cig_st_neg');
+                const existing = negEl.value.trim();
+                if (!existing.includes(charNeg)) {
+                    negEl.value = existing ? `${existing}, ${charNeg}` : charNeg;
+                }
+            }
+            statusEl.textContent = `识文生词完成（${expanded.length} 字符）`;
         } catch (err) {
-            statusEl.textContent = `扩写失败：${err.message}`;
-            notify('error', `LLM 扩写失败：${err.message}`);
+            statusEl.textContent = `失败：${err.message}`;
+            notify('error', `识文生词失败：${err.message}`);
         } finally {
+            isGenerating = false;
+            updateFloatingIndicators();
             btn.disabled = false;
         }
     });
 
     document.getElementById('cig_st_cancel_btn').addEventListener('click', () => {
-        if (activeAbortController) activeAbortController.abort();
+        activeAbortController?.abort();
     });
-
     document.getElementById('cig_st_gen_btn').addEventListener('click', () => runStudioGeneration());
 
-    // Gallery tab events
+    // ---- Character Profiles events ----
+    document.getElementById('cig_char_select').addEventListener('change', e => {
+        activeCharacterId = e.target.value;
+        renderCharactersPanel();
+    });
+    document.getElementById('cig_char_add').addEventListener('click', async () => {
+        const defaultName = getCtx()?.name2 || '新角色';
+        const name = await askInput('新建角色档案', '请输入角色名称：', defaultName);
+        if (!name?.trim()) return;
+        const s = getSettings();
+        const profile = createCharacterProfile({ name: name.trim() });
+        s.characterProfiles.push(profile);
+        activeCharacterId = profile.id;
+        saveSettings();
+        renderCharactersPanel();
+    });
+    document.getElementById('cig_char_dup').addEventListener('click', () => {
+        const cur = getActiveCharacter();
+        if (!cur) return;
+        const s = getSettings();
+        const copy = createCharacterProfile({ ...cloneData(cur), id: makeId('char'), name: `${cur.name} (副本)` });
+        s.characterProfiles.push(copy);
+        activeCharacterId = copy.id;
+        saveSettings();
+        renderCharactersPanel();
+    });
+    document.getElementById('cig_char_del').addEventListener('click', async () => {
+        const cur = getActiveCharacter();
+        if (!cur) return;
+        if (!(await askConfirm('删除角色档案', `确定删除“${cur.name}”的外貌与服装档案吗？`))) return;
+        const s = getSettings();
+        s.characterProfiles = s.characterProfiles.filter(c => c.id !== cur.id);
+        activeCharacterId = s.characterProfiles[0]?.id || '';
+        saveSettings();
+        renderCharactersPanel();
+    });
+
+    const bindCharField = (id, key) => {
+        const el = document.getElementById(id);
+        if (!el) return;
+        const handler = () => {
+            const cur = getActiveCharacter();
+            if (!cur) return;
+            cur[key] = el.type === 'checkbox' ? el.checked : el.value;
+            cur.updatedAt = Date.now();
+            saveSettings();
+            if (key === 'name' || key === 'enabled') {
+                const opt = document.querySelector(`#cig_char_select option[value="${CSS.escape(cur.id)}"]`);
+                if (opt) opt.textContent = `${cur.name || '未命名'}${cur.enabled === false ? ' [停用]' : ''}`;
+                renderStudioCharChips();
+            }
+        };
+        el.addEventListener('input', handler);
+        el.addEventListener('change', handler);
+    };
+    bindCharField('cig_char_enabled', 'enabled');
+    bindCharField('cig_char_name', 'name');
+    bindCharField('cig_char_aliases', 'aliases');
+    bindCharField('cig_char_appearance', 'appearance');
+    bindCharField('cig_char_features', 'features');
+    bindCharField('cig_char_neg', 'negativeHints');
+    bindCharField('cig_char_notes', 'notes');
+
+    // Outfits sub-management
+    document.getElementById('cig_outfit_select').addEventListener('change', e => {
+        const cur = getActiveCharacter();
+        if (!cur) return;
+        cur.activeOutfitId = e.target.value;
+        cur.outfit = getActiveOutfitText(cur);
+        cur.updatedAt = Date.now();
+        saveSettings();
+        renderOutfitsSubpanel(cur);
+    });
+    document.getElementById('cig_outfit_desc').addEventListener('input', e => {
+        const cur = getActiveCharacter();
+        if (!cur) return;
+        const outfit = cur.outfits.find(o => o.id === cur.activeOutfitId);
+        if (outfit) outfit.description = e.target.value;
+        cur.outfit = e.target.value;
+        cur.updatedAt = Date.now();
+        saveSettings();
+    });
+    document.getElementById('cig_outfit_add').addEventListener('click', async () => {
+        const cur = getActiveCharacter();
+        if (!cur) return;
+        const name = await askInput('新建穿搭', '请输入服装/穿搭名称（如：礼服、雨夜风衣、睡衣）：', '新穿搭');
+        if (!name?.trim()) return;
+        const newOutfit = { id: makeId('outfit'), name: name.trim(), description: '' };
+        cur.outfits.push(newOutfit);
+        cur.activeOutfitId = newOutfit.id;
+        cur.outfit = '';
+        cur.updatedAt = Date.now();
+        saveSettings();
+        renderOutfitsSubpanel(cur);
+    });
+    document.getElementById('cig_outfit_rename').addEventListener('click', async () => {
+        const cur = getActiveCharacter();
+        if (!cur) return;
+        const outfit = cur.outfits.find(o => o.id === cur.activeOutfitId);
+        if (!outfit) return;
+        const name = await askInput('重命名穿搭', '请输入新名称：', outfit.name);
+        if (!name?.trim()) return;
+        outfit.name = name.trim();
+        saveSettings();
+        renderOutfitsSubpanel(cur);
+    });
+    document.getElementById('cig_outfit_del').addEventListener('click', async () => {
+        const cur = getActiveCharacter();
+        if (!cur) return;
+        if (cur.outfits.length <= 1) {
+            notify('warning', '至少需保留一套穿搭');
+            return;
+        }
+        const outfit = cur.outfits.find(o => o.id === cur.activeOutfitId);
+        if (!(await askConfirm('删除穿搭', `确定删除穿搭“${outfit?.name || ''}”吗？`))) return;
+        cur.outfits = cur.outfits.filter(o => o.id !== cur.activeOutfitId);
+        cur.activeOutfitId = cur.outfits[0].id;
+        cur.outfit = cur.outfits[0].description || '';
+        saveSettings();
+        renderOutfitsSubpanel(cur);
+    });
+
+    // AI Extract from Character Card
+    document.getElementById('cig_char_from_card_btn').addEventListener('click', async () => {
+        const ctx = getCtx();
+        const card = ctx?.characters?.[ctx.characterId];
+        if (!card) {
+            notify('warning', '当前未打开单人角色卡');
+            return;
+        }
+        const btn = document.getElementById('cig_char_from_card_btn');
+        const sourceText = [
+            `角色名：${card.name || ''}`,
+            card.description ? `描述：${card.description}` : '',
+            card.personality ? `性格与设定：${card.personality}` : '',
+            card.first_mes ? `开场白：${String(card.first_mes).slice(0, 800)}` : '',
+        ].filter(Boolean).join('\n\n');
+
+        btn.disabled = true;
+        isGenerating = true;
+        updateFloatingIndicators('提取角色卡...');
+        try {
+            const s = getSettings();
+            const extracted = await extractCharacterProfileWithLLM({
+                promptApi: s.promptApi,
+                sourceText,
+                targetName: card.name || '',
+            });
+            const profile = createCharacterProfile({
+                name: extracted.name || card.name || '新角色',
+                appearance: extracted.appearance || '',
+                features: extracted.features || '',
+                outfit: extracted.outfit || '',
+                negativeHints: extracted.negativeHints || '',
+            });
+            s.characterProfiles.push(profile);
+            activeCharacterId = profile.id;
+            saveSettings();
+            renderCharactersPanel();
+            notify('success', `已从角色卡提炼「${profile.name}」的外貌、外观与穿搭`);
+        } catch (err) {
+            notify('error', `提取失败：${err.message}`);
+        } finally {
+            isGenerating = false;
+            updateFloatingIndicators();
+            btn.disabled = false;
+        }
+    });
+
+    // AI Update from recent chat prose
+    document.getElementById('cig_char_from_chat_btn').addEventListener('click', async () => {
+        const cur = getActiveCharacter();
+        if (!cur) {
+            notify('warning', '请先选择或新建一个角色档案');
+            return;
+        }
+        const ctx = getCtx();
+        if (!ctx?.chat?.length) {
+            notify('warning', '当前没有聊天正文');
+            return;
+        }
+        const btn = document.getElementById('cig_char_from_chat_btn');
+        const recent = ctx.chat
+            .slice(-6)
+            .filter(m => m && m.mes)
+            .map(m => `${m.name || (m.is_user ? ctx.name1 : ctx.name2) || 'Speaker'}: ${String(m.mes).replace(/!\[[^\]]*\]\([^)]+\)/g, '').replace(/<[^>]+>/g, '').trim()}`)
+            .join('\n\n');
+
+        btn.disabled = true;
+        isGenerating = true;
+        updateFloatingIndicators('更新角色穿搭...');
+        try {
+            const s = getSettings();
+            const extracted = await extractCharacterProfileWithLLM({
+                promptApi: s.promptApi,
+                sourceText: recent,
+                targetName: cur.name,
+                existingProfile: cur,
+            });
+            if (extracted.appearance) cur.appearance = extracted.appearance;
+            if (extracted.features) cur.features = extracted.features;
+            if (extracted.outfit) {
+                const outfit = cur.outfits.find(o => o.id === cur.activeOutfitId);
+                if (outfit) outfit.description = extracted.outfit;
+                cur.outfit = extracted.outfit;
+            }
+            if (extracted.negativeHints) cur.negativeHints = extracted.negativeHints;
+            cur.updatedAt = Date.now();
+            saveSettings();
+            renderCharactersPanel();
+            notify('success', `已根据近期正文更新「${cur.name}」的外貌与穿搭`);
+        } catch (err) {
+            notify('error', `更新失败：${err.message}`);
+        } finally {
+            isGenerating = false;
+            updateFloatingIndicators();
+            btn.disabled = false;
+        }
+    });
+
+    document.getElementById('cig_char_export_btn').addEventListener('click', () => {
+        const s = getSettings();
+        downloadTextFile('cig-characters.json', JSON.stringify({ characterProfiles: s.characterProfiles }, null, 2));
+    });
+    document.getElementById('cig_char_import_btn').addEventListener('click', () => {
+        document.getElementById('cig_char_import_file').click();
+    });
+    document.getElementById('cig_char_import_file').addEventListener('change', async e => {
+        const file = e.target.files?.[0];
+        if (!file) return;
+        try {
+            const json = JSON.parse(await file.text());
+            const list = Array.isArray(json) ? json : (json.characterProfiles || json.characters || []);
+            if (!Array.isArray(list) || list.length === 0) {
+                throw new Error('文件中未找到角色档案数组');
+            }
+            const s = getSettings();
+            const imported = list.map(item => createCharacterProfile({ ...item, id: makeId('char') }));
+            s.characterProfiles.push(...imported);
+            activeCharacterId = imported[0].id;
+            saveSettings();
+            renderCharactersPanel();
+            notify('success', `已导入 ${imported.length} 个角色档案`);
+        } catch (err) {
+            notify('error', `导入失败：${err.message}`);
+        } finally {
+            e.target.value = '';
+        }
+    });
+
+    // ---- Gallery events ----
     document.getElementById('cig_gal_search').addEventListener('input', () => renderGallery());
     document.getElementById('cig_gal_clear').addEventListener('click', async () => {
         if (!(await askConfirm('清空历史', '确定清空全部生图历史记录吗？'))) return;
-        const s = getSettings();
-        s.history = [];
+        getSettings().history = [];
         saveSettings();
         renderGallery();
     });
@@ -1172,7 +1800,7 @@ function bindPanelEvents() {
         }
     });
 
-    // External Import tab events
+    // ---- External Import events ----
     const dropzone = document.getElementById('cig_dropzone');
     const fileInput = document.getElementById('cig_import_file');
     const importTextarea = document.getElementById('cig_import_textarea');
@@ -1216,8 +1844,7 @@ function bindPanelEvents() {
             }
             const text = await res.text();
             importTextarea.value = text;
-            const fileName = url.split('/').pop()?.split('?')[0] || 'remote.txt';
-            updateImportPreview(fileName);
+            updateImportPreview(url.split('/').pop()?.split('?')[0] || 'remote.txt');
             notify('success', `已抓取 ${text.length} 字符`);
         } catch (err) {
             notify('error', `抓取失败：${err.message}`);
@@ -1231,15 +1858,11 @@ function bindPanelEvents() {
             return;
         }
         const cur = getActivePreset();
-        const ok = await askConfirm(
-            '覆盖扩写规则',
-            `将外部文本（${parsed.rawCleaned.length} 字符）设为预设“${cur.name}”的 LLM 扩写系统提示词？`,
-        );
-        if (!ok) return;
+        if (!(await askConfirm('覆盖提示词规则', `将外部文本（${parsed.rawCleaned.length} 字符）设为预设“${cur.name}”的系统规则？`))) return;
         cur.systemPrompt = parsed.rawCleaned;
         saveSettings();
         renderPresetPanel();
-        notify('success', `已更新预设“${cur.name}”的扩写规则`);
+        notify('success', `已更新预设“${cur.name}”的系统规则`);
     });
 
     document.getElementById('cig_import_as_preset').addEventListener('click', async () => {
@@ -1258,10 +1881,9 @@ function bindPanelEvents() {
             }
             saveSettings();
             renderPresetPanel();
-            notify('success', `已导入 ${parsed.presets.length} 个预设${parsed.snippets.length ? `及 ${parsed.snippets.length} 条片段` : ''}`);
+            notify('success', `已导入 ${parsed.presets.length} 个预设`);
             return;
         }
-
         const name = await askInput('导入为新预设', '请输入预设名称：', parsed.title || '外部规则预设');
         if (!name?.trim()) return;
         const isLayout = parsed.detectedType === 'moss_draft' || parsed.detectedType === 'moss_layout';
@@ -1286,11 +1908,7 @@ function bindPanelEvents() {
     document.getElementById('cig_import_as_snippets').addEventListener('click', () => {
         const parsed = updateImportPreview();
         if (!parsed || parsed.snippets.length === 0) {
-            if (parsed?.presets?.length) {
-                notify('info', '检测到预设包 JSON，请点击「导入为新预设」按钮');
-            } else {
-                notify('warning', '未解析到可导入的提示词片段');
-            }
+            notify('warning', parsed?.presets?.length ? '检测到预设包 JSON，请点击「导入为新预设」' : '未解析到可导入的提示词片段');
             return;
         }
         const s = getSettings();
@@ -1317,11 +1935,9 @@ function bindPanelEvents() {
         });
     });
 
-    // Snippet library events
     document.getElementById('cig_snippet_search').addEventListener('input', () => renderSnippetList());
     document.getElementById('cig_snippet_export_btn').addEventListener('click', () => {
-        const s = getSettings();
-        downloadTextFile('cig-snippets.json', JSON.stringify({ promptSnippets: s.promptSnippets }, null, 2));
+        downloadTextFile('cig-snippets.json', JSON.stringify({ promptSnippets: getSettings().promptSnippets }, null, 2));
     });
     document.getElementById('cig_snippet_clear_btn').addEventListener('click', async () => {
         if (!(await askConfirm('清空导入片段', '确定删除所有外部导入的片段吗？（保留示例片段）'))) return;
@@ -1340,11 +1956,7 @@ function bindPanelEvents() {
 
         const act = btn.dataset.snipAct;
         if (act === 'studio') {
-            openFloatingWindow({
-                tab: 'studio',
-                initialPrompt: item.prompt,
-                initialNegative: item.negativePrompt || '',
-            });
+            openFloatingWindow({ tab: 'studio', initialPrompt: item.prompt, initialNegative: item.negativePrompt || '' });
         } else if (act === 'prefix') {
             const cur = getActivePreset();
             cur.prefix = `${cur.prefix || ''}${cur.prefix ? ', ' : ''}${item.prompt}`;
@@ -1366,7 +1978,7 @@ function bindPanelEvents() {
         }
     });
 
-    // Presets tab events
+    // ---- Presets events ----
     document.getElementById('cig_preset_select').addEventListener('change', e => {
         getSettings().activePresetId = e.target.value;
         saveSettings();
@@ -1447,12 +2059,107 @@ function bindPanelEvents() {
         downloadTextFile(`cig-preset-${cur.name.replace(/[^\w\u4e00-\u9fa5-]+/g, '_')}.json`, JSON.stringify(cur, null, 2));
     });
     document.getElementById('cig_preset_export_all').addEventListener('click', () => {
-        const s = getSettings();
-        downloadTextFile('cig-presets-all.json', JSON.stringify({ promptPresets: s.promptPresets }, null, 2));
+        downloadTextFile('cig-presets-all.json', JSON.stringify({ promptPresets: getSettings().promptPresets }, null, 2));
     });
     document.getElementById('cig_preset_goto_import').addEventListener('click', () => switchTab('import'));
 
-    // API tab events
+    // ---- Settings: Inject & Marker ----
+    const bindSetting = (id, key, transform = v => v, cb = null) => {
+        const el = document.getElementById(id);
+        if (!el) return;
+        const handler = () => {
+            const s = getSettings();
+            s[key] = transform(el.type === 'checkbox' ? el.checked : el.value);
+            saveSettings();
+            if (cb) cb();
+        };
+        el.addEventListener('change', handler);
+        el.addEventListener('input', handler);
+    };
+    bindSetting('cig_enabled', 'enabled', Boolean, syncPromptInjection);
+    bindSetting('cig_inject_prompt', 'injectPromptToChat', Boolean, syncPromptInjection);
+    bindSetting('cig_auto_detect', 'autoDetectTag', Boolean);
+    bindSetting('cig_auto_include_chars', 'autoIncludeCharacterProfiles', Boolean);
+    bindSetting('cig_marker_token', 'markerToken', v => String(v || DEFAULT_MARKER_TOKEN).trim() || DEFAULT_MARKER_TOKEN, syncPromptInjection);
+    bindSetting('cig_inject_depth', 'injectDepth', v => Math.max(0, Math.min(10, Number(v) || 1)), syncPromptInjection);
+    bindSetting('cig_inject_template', 'injectTemplate', v => v, syncPromptInjection);
+    bindSetting('cig_ctx_before', 'contextBeforeChars', v => Math.max(100, Math.min(3000, Number(v) || 700)));
+    bindSetting('cig_ctx_after', 'contextAfterChars', v => Math.max(0, Math.min(1500, Number(v) || 220)));
+    bindSetting('cig_max_per_msg', 'maxImagesPerMessage', v => Math.max(1, Math.min(5, Number(v) || 2)));
+    bindSetting('cig_insert_mode', 'insertMode');
+    bindSetting('cig_llm_use_ctx', 'llmUseChatContext', Boolean);
+    bindSetting('cig_llm_ctx_count', 'llmContextMessages', v => Math.max(0, Math.min(20, Number(v) || 0)));
+    bindSetting('cig_save_to_server', 'saveToServer', Boolean);
+    bindSetting('cig_max_history', 'maxHistory', v => Math.max(5, Math.min(200, Number(v) || 40)));
+    bindSetting('cig_fab_opacity', 'floatingBallOpacity', v => Number(v) || 0.92, () => {
+        const opLabel = document.getElementById('cig_fab_opacity_val');
+        if (opLabel) opLabel.textContent = `${Math.round((Number(getSettings().floatingBallOpacity) || 0.92) * 100)}%`;
+        syncFloatingBall();
+    });
+
+    document.getElementById('cig_reset_inject_btn').addEventListener('click', () => {
+        const s = getSettings();
+        s.markerToken = DEFAULT_MARKER_TOKEN;
+        s.injectTemplate = DEFAULT_INJECT_TEMPLATE;
+        s.injectDepth = 1;
+        saveSettings();
+        renderSettingsPanels();
+        syncPromptInjection();
+        notify('success', '已恢复默认标记与注入指令');
+    });
+
+    // ---- Settings: Standalone Prompt API ----
+    const bindPromptApiField = (id, key, transform = v => v) => {
+        const el = document.getElementById(id);
+        if (!el) return;
+        const handler = () => {
+            const papi = getSettings().promptApi;
+            const raw = el.type === 'checkbox' ? el.checked : el.value;
+            papi[key] = transform(raw);
+            if (key === 'mode') {
+                document.getElementById('cig_papi_standalone_block')?.classList.toggle('hidden', raw !== PROMPT_API_MODES.STANDALONE);
+            }
+            saveSettings();
+        };
+        el.addEventListener('input', handler);
+        el.addEventListener('change', handler);
+    };
+    bindPromptApiField('cig_papi_mode', 'mode');
+    bindPromptApiField('cig_papi_url', 'baseUrl', v => String(v).trim());
+    bindPromptApiField('cig_papi_key', 'apiKey', v => String(v).trim());
+    bindPromptApiField('cig_papi_model', 'model', v => String(v).trim());
+    bindPromptApiField('cig_papi_timeout', 'timeoutSec', v => Math.max(10, Number(v) || 60));
+    bindPromptApiField('cig_papi_temp', 'temperature', v => Number(v) || 0.4);
+    bindPromptApiField('cig_papi_max_tokens', 'maxTokens', v => Math.max(64, Number(v) || 1024));
+    bindPromptApiField('cig_papi_headers', 'headersJson');
+    bindPromptApiField('cig_papi_proxy', 'useCorsProxy', Boolean);
+
+    document.getElementById('cig_papi_key_toggle').addEventListener('click', () => {
+        const input = document.getElementById('cig_papi_key');
+        const icon = document.querySelector('#cig_papi_key_toggle i');
+        const show = input.type === 'password';
+        input.type = show ? 'text' : 'password';
+        if (icon) icon.className = show ? 'fa-solid fa-eye-slash' : 'fa-solid fa-eye';
+    });
+
+    document.getElementById('cig_papi_test_btn').addEventListener('click', async () => {
+        const btn = document.getElementById('cig_papi_test_btn');
+        btn.disabled = true;
+        try {
+            const reply = await callPromptLLM({
+                promptApi: getSettings().promptApi,
+                systemPrompt: '你是图像提示词助手，请简短输出一句英文测试画面描述。',
+                userPrompt: '雨夜路灯下的一把透明雨伞',
+            });
+            notify('success', `提示词 API 连接成功：${reply.slice(0, 90)}`);
+        } catch (err) {
+            notify('error', `提示词 API 测试失败：${err.message}`);
+        } finally {
+            btn.disabled = false;
+        }
+    });
+
+    // ---- Settings: Image Gen API ----
     document.getElementById('cig_api_profile_select').addEventListener('change', e => {
         getSettings().activeApiProfileId = e.target.value;
         saveSettings();
@@ -1462,11 +2169,7 @@ function bindPanelEvents() {
         const name = await askInput('新建 API 配置', '请输入配置名称：', '新 API 配置');
         if (!name?.trim()) return;
         const s = getSettings();
-        const item = {
-            ...cloneData(DEFAULT_API_PROFILES[0]),
-            id: makeId('api'),
-            name: name.trim(),
-        };
+        const item = { ...cloneData(DEFAULT_API_PROFILES[0]), id: makeId('api'), name: name.trim() };
         s.apiProfiles.push(item);
         s.activeApiProfileId = item.id;
         saveSettings();
@@ -1549,12 +2252,11 @@ function bindPanelEvents() {
     document.getElementById('cig_api_test_btn').addEventListener('click', async () => {
         const profile = getActiveApiProfile();
         const preset = getActivePreset();
-        const testBtn = document.getElementById('cig_api_test_btn');
-        testBtn.disabled = true;
+        const btn = document.getElementById('cig_api_test_btn');
+        btn.disabled = true;
         isGenerating = true;
-        updateFloatingIndicators();
+        updateFloatingIndicators('测试生图...');
         try {
-            notify('info', `正在向 ${profile.name} 发送测试请求...`);
             const testPrompt = 'A cute glowing glass lantern resting on moss-covered stone in a quiet twilight forest, soft warm light, detailed illustration.';
             const result = await generateImage({
                 profile,
@@ -1580,64 +2282,25 @@ function bindPanelEvents() {
         } finally {
             isGenerating = false;
             updateFloatingIndicators();
-            testBtn.disabled = false;
+            btn.disabled = false;
         }
     });
 
-    // General Settings tab events
-    const bindSetting = (id, key, transform = v => v, cb = null) => {
-        const el = document.getElementById(id);
-        if (!el) return;
-        const handler = () => {
-            const s = getSettings();
-            s[key] = transform(el.type === 'checkbox' ? el.checked : el.value);
-            saveSettings();
-            if (cb) cb();
-        };
-        el.addEventListener('change', handler);
-        el.addEventListener('input', handler);
-    };
-    bindSetting('cig_enabled', 'enabled', Boolean, () => {
-        syncMessageButtons();
-        syncInputButton();
-        syncPromptInjection();
-    });
-    bindSetting('cig_fab_enabled', 'floatingBallEnabled', Boolean, syncFloatingBall);
-    bindSetting('cig_fab_opacity', 'floatingBallOpacity', v => Number(v) || 0.9, () => {
-        const opLabel = document.getElementById('cig_fab_opacity_val');
-        if (opLabel) opLabel.textContent = `${Math.round((Number(getSettings().floatingBallOpacity) || 0.9) * 100)}%`;
-        syncFloatingBall();
-    });
-    bindSetting('cig_show_msg_btn', 'showMessageButton', Boolean, syncMessageButtons);
-    bindSetting('cig_show_input_btn', 'showInputButton', Boolean, syncInputButton);
-    bindSetting('cig_insert_mode', 'insertMode');
-    bindSetting('cig_save_to_server', 'saveToServer', Boolean);
-    bindSetting('cig_max_history', 'maxHistory', v => Math.max(5, Math.min(200, Number(v) || 30)));
-    bindSetting('cig_llm_ctx_count', 'llmContextMessages', v => Math.max(0, Math.min(20, Number(v) || 0)));
-    bindSetting('cig_llm_use_ctx', 'llmUseChatContext', Boolean);
-    bindSetting('cig_auto_detect', 'autoDetectTag', Boolean);
-    bindSetting('cig_auto_regex', 'autoTagRegex');
-    bindSetting('cig_strip_tag', 'stripDetectedTag', Boolean);
-    bindSetting('cig_inject_prompt', 'injectPromptToChat', Boolean, syncPromptInjection);
-    bindSetting('cig_inject_template', 'injectTemplate', v => v, syncPromptInjection);
-
-    document.getElementById('cig_reset_floating_pos_btn').addEventListener('click', () => {
-        resetFloatingPositions();
-    });
-
+    // ---- Settings: General ----
+    document.getElementById('cig_reset_floating_pos_btn').addEventListener('click', () => resetFloatingPositions());
     document.getElementById('cig_backup_export_btn').addEventListener('click', () => {
         const s = cloneData(getSettings());
         const safeBackup = {
             ...s,
+            promptApi: { ...s.promptApi, apiKey: '' },
             apiProfiles: s.apiProfiles.map(p => ({ ...p, apiKey: '' })),
             history: [],
         };
         downloadTextFile('custom-image-gen-backup.json', JSON.stringify(safeBackup, null, 2));
-        notify('info', '已导出配置备份（为安全起见已清空 API Key 和图片历史）');
+        notify('info', '已导出配置备份（已自动清空 API Key 与图片历史）');
     });
-
     document.getElementById('cig_reset_defaults_btn').addEventListener('click', async () => {
-        if (!(await askConfirm('恢复默认预设', '这将恢复内置提示词预设，不影响已有的 API Key，确定继续？'))) return;
+        if (!(await askConfirm('恢复默认预设', '这将恢复内置提示词预设，不影响角色档案与 API Key，确定继续？'))) return;
         const s = getSettings();
         s.promptPresets = cloneData(DEFAULT_PROMPT_PRESETS);
         s.activePresetId = s.promptPresets[0].id;
@@ -1647,383 +2310,36 @@ function bindPanelEvents() {
     });
 }
 
-/**
- * Execute image generation from the unified Studio tab.
- */
-async function runStudioGeneration() {
-    const genBtn = document.getElementById('cig_st_gen_btn');
-    const cancelBtn = document.getElementById('cig_st_cancel_btn');
-    const preview = document.getElementById('cig_st_preview');
-    const statusEl = document.getElementById('cig_st_status');
-    const rawInput = document.getElementById('cig_st_prompt').value.trim();
-
-    if (!rawInput) {
-        notify('warning', '请先填写正向提示词');
-        return;
-    }
-
-    const s = getSettings();
-    const profile = s.apiProfiles.find(x => x.id === document.getElementById('cig_st_api').value) || getActiveApiProfile();
-    const preset = s.promptPresets.find(x => x.id === document.getElementById('cig_st_preset').value) || getActivePreset();
-    const finalPrompt = buildFinalPrompt(rawInput, preset, {
-        applyAffixes: document.getElementById('cig_st_affix').checked,
-    });
-    const finalNeg = document.getElementById('cig_st_neg').value.trim();
-    const width = alignTo16(document.getElementById('cig_st_w').value, 1024);
-    const height = alignTo16(document.getElementById('cig_st_h').value, 1024);
-    const n = Math.max(1, Math.min(4, Number(document.getElementById('cig_st_n').value) || 1));
-
-    activeAbortController = new AbortController();
-    isGenerating = true;
-    updateFloatingIndicators();
-    genBtn.disabled = true;
-    cancelBtn.classList.remove('hidden');
-    preview.innerHTML = `<span class="cig-hint"><i class="fa-solid fa-spinner fa-spin"></i> 正在调用 ${escapeHtml(profile.name)} 生成图片...</span>`;
-    statusEl.textContent = '请求中...';
-
-    try {
-        const result = await generateImage({
-            profile,
-            prompt: finalPrompt,
-            negativePrompt: finalNeg,
-            width,
-            height,
-            n,
-            signal: activeAbortController.signal,
-        });
-
-        const savedUrls = [];
-        for (const img of result.images) {
-            const saved = await persistImageToServer(img, s.saveToServer);
-            savedUrls.push(saved);
-            pushHistory({
-                url: saved,
-                prompt: finalPrompt,
-                negativePrompt: finalNeg,
-                presetName: preset.name,
-                profileName: profile.name,
-                size: `${width}x${height}`,
-            });
-        }
-
-        const targetMsgIdx = studioMessageIndex;
-        preview.innerHTML = `
-            <div class="cig-studio-images">
-                ${savedUrls.map((url, i) => `
-                    <div class="cig-studio-img-wrap" data-img-idx="${i}">
-                        <img src="${escapeHtml(url)}" alt="Generated ${i + 1}" />
-                        <div class="cig-row cig-row-wrap">
-                            <button type="button" class="menu_button cig-btn-sm" data-img-act="insert">
-                                <i class="fa-solid fa-paper-plane"></i> 插入聊天
-                            </button>
-                            <button type="button" class="menu_button cig-btn-sm" data-img-act="download">
-                                <i class="fa-solid fa-download"></i> 下载
-                            </button>
-                        </div>
-                    </div>
-                `).join('')}
-            </div>
-        `;
-
-        preview.querySelectorAll('.cig-studio-img-wrap').forEach(wrap => {
-            const idx = Number(wrap.dataset.imgIdx);
-            const url = savedUrls[idx];
-            wrap.querySelector('img').addEventListener('click', () => openImageLightbox(url, finalPrompt));
-            wrap.querySelector('[data-img-act="insert"]').addEventListener('click', async () => {
-                const ok = await attachImageToMessage(
-                    targetMsgIdx ?? (getCtx()?.chat?.length - 1),
-                    url,
-                    finalPrompt.slice(0, 80),
-                );
-                if (ok) notify('success', '已插入到聊天消息');
-            });
-            wrap.querySelector('[data-img-act="download"]').addEventListener('click', () => {
-                downloadImage(url, `cig_${Date.now()}_${idx + 1}.png`);
-            });
-        });
-
-        const win = document.getElementById('cig_window');
-        if (win?.classList.contains('hidden')) {
-            unseenCount += savedUrls.length;
-        }
-        statusEl.textContent = `生成完成：共 ${savedUrls.length} 张`;
-        notify('success', `生成完成，共 ${savedUrls.length} 张`);
-    } catch (err) {
-        preview.innerHTML = `<span class="cig-preview-warn">生成失败：${escapeHtml(err.message)}</span>`;
-        statusEl.textContent = '失败';
-        if (err.name !== 'AbortError') {
-            notify('error', `生图失败：${err.message}`);
-        }
-    } finally {
-        activeAbortController = null;
-        isGenerating = false;
-        updateFloatingIndicators();
-        genBtn.disabled = false;
-        cancelBtn.classList.add('hidden');
-    }
-}
-
-async function handleImportedFiles(files) {
-    const textarea = document.getElementById('cig_import_textarea');
-    if (files.length === 1) {
-        const file = files[0];
-        const text = await file.text();
-        textarea.value = text;
-        updateImportPreview(file.name);
-        notify('info', `已读取文件：${file.name}（请选择下方导入方式）`);
-        return;
-    }
-
-    const s = getSettings();
-    let totalPresets = 0;
-    let totalSnippets = 0;
-    const splitMode = document.getElementById('cig_import_split_mode')?.value || 'auto';
-
-    for (const file of files) {
-        const text = await file.text();
-        const parsed = parseExternalPromptInput(text, { fileName: file.name, splitMode });
-        if (parsed.presets.length > 0) {
-            s.promptPresets.push(...parsed.presets);
-            totalPresets += parsed.presets.length;
-        }
-        if (parsed.snippets.length > 0) {
-            s.promptSnippets.unshift(...parsed.snippets);
-            totalSnippets += parsed.snippets.length;
-        }
-    }
-
-    saveSettings();
-    renderPresetPanel();
-    renderSnippetList();
-    notify('success', `批量导入完成：${totalPresets} 个预设，${totalSnippets} 条提示词片段`);
-}
-
-function syncMessageButtons() {
-    const s = getSettings();
-    const shouldShow = s.enabled && s.showMessageButton;
-    if (!shouldShow) {
-        document.querySelectorAll(`.${MSG_BTN_CLASS}`).forEach(el => el.remove());
-        return;
-    }
-    document.querySelectorAll('.mes').forEach(ensureMessageButton);
-}
-
-function ensureMessageButton(mesEl) {
-    const s = getSettings();
-    if (!s.enabled || !s.showMessageButton || !mesEl) return;
-    const container = mesEl.querySelector('.extraMesButtons');
-    if (!container || container.querySelector(`.${MSG_BTN_CLASS}`)) return;
-
-    const btn = document.createElement('div');
-    btn.className = `mes_button fa-solid fa-paintbrush ${MSG_BTN_CLASS}`;
-    btn.title = '打开生图悬浮窗并绑定此消息';
-    btn.addEventListener('click', e => {
-        e.stopPropagation();
-        const mesId = Number(mesEl.getAttribute('mesid'));
-        openFloatingWindow({
-            tab: 'studio',
-            messageIndex: Number.isFinite(mesId) ? mesId : null,
-        });
-    });
-    container.prepend(btn);
-}
-
-function syncInputButton() {
-    const s = getSettings();
-    const existing = document.getElementById(INPUT_BTN_ID);
-    if (!s.enabled || !s.showInputButton) {
-        existing?.remove();
-        return;
-    }
-    if (existing) return;
-    const host = document.getElementById('leftSendForm');
-    if (!host) return;
-
-    const btn = document.createElement('div');
-    btn.id = INPUT_BTN_ID;
-    btn.className = 'fa-solid fa-paintbrush interactable cig-input-btn';
-    btn.title = '打开自定义生图悬浮窗';
-    btn.setAttribute('tabindex', '0');
-    btn.addEventListener('click', () => toggleFloatingWindow());
-    host.appendChild(btn);
-}
-
-async function handleAutoDetectMessage(messageIndex) {
-    const s = getSettings();
-    if (!s.enabled || !s.autoDetectTag) return;
-    const ctx = getCtx();
-    const message = ctx?.chat?.[messageIndex];
-    if (!message || message.is_user || !message.mes) return;
-
-    let regex;
-    try {
-        regex = new RegExp(s.autoTagRegex, 'i');
-    } catch (err) {
-        console.warn('[CustomImageGen] 自动检测正则无效：', err);
-        return;
-    }
-
-    const match = message.mes.match(regex);
-    if (!match) return;
-    const extracted = String(match[1] ?? match[0] ?? '').trim();
-    if (!extracted) return;
-
-    const profile = getActiveApiProfile();
-    const preset = getActivePreset();
-    const finalPrompt = buildFinalPrompt(extracted, preset);
-    const sz = parseSize(preset.recommendedSize, profile.width, profile.height);
-
-    isGenerating = true;
-    updateFloatingIndicators();
-    notify('info', '检测到生图标记，正在后台自动生图...');
-    try {
-        const result = await generateImage({
-            profile,
-            prompt: finalPrompt,
-            negativePrompt: preset.negativePrompt || '',
-            width: sz.width,
-            height: sz.height,
-            n: 1,
-        });
-        const savedUrl = await persistImageToServer(result.images[0], s.saveToServer);
-        pushHistory({
-            url: savedUrl,
-            prompt: finalPrompt,
-            negativePrompt: preset.negativePrompt || '',
-            presetName: `${preset.name} (自动)`,
-            profileName: profile.name,
-            size: `${sz.width}x${sz.height}`,
-        });
-
-        if (s.stripDetectedTag) {
-            message.mes = message.mes.replace(match[0], '').trim();
-            ctx.updateMessageBlock?.(messageIndex, message);
-        }
-        await attachImageToMessage(messageIndex, savedUrl, finalPrompt.slice(0, 80));
-        notify('success', '自动配图已完成');
-    } catch (err) {
-        notify('error', `自动生图失败：${err.message}`);
-    } finally {
-        isGenerating = false;
-        updateFloatingIndicators();
-    }
-}
-
 function registerSlashCommands() {
     const ctx = getCtx();
     const parser = ctx?.SlashCommandParser;
     const Command = ctx?.SlashCommand;
     const Arg = ctx?.SlashCommandArgument;
-    const NamedArg = ctx?.SlashCommandNamedArgument;
-    const ArgType = ctx?.ARGUMENT_TYPE;
-
     if (!parser?.addCommandObject || !Command) return;
 
     parser.addCommandObject(Command.fromProps({
         name: 'cimg',
         aliases: ['customimg'],
-        returns: '生成的图片地址或路径',
-        helpString: '调用自定义生图 API 生成图片。示例：<code>/cimg 一只坐在窗台的橘猫</code>，或 <code>/cimg open</code> 打开悬浮窗。',
-        namedArgumentList: [
-            NamedArg.fromProps({
-                name: 'preset',
-                description: '提示词预设名称（留空使用当前预设）',
-                typeList: [ArgType.STRING],
-                isRequired: false,
-            }),
-            NamedArg.fromProps({
-                name: 'size',
-                description: '分辨率，例如 1024x1024 或 1536x1024',
-                typeList: [ArgType.STRING],
-                isRequired: false,
-            }),
-            NamedArg.fromProps({
-                name: 'mode',
-                description: 'raw（原样发送）或 llm（先经酒馆 LLM 扩写）',
-                typeList: [ArgType.STRING],
-                defaultValue: 'raw',
-                enumList: ['raw', 'llm'],
-            }),
-            NamedArg.fromProps({
-                name: 'insert',
-                description: '是否插入最新消息（on/off）',
-                typeList: [ArgType.STRING],
-                defaultValue: 'on',
-                enumList: ['on', 'off'],
-            }),
-        ],
+        returns: '',
+        helpString: '打开悬浮窗：<code>/cimg open</code> 或扫描最新回复标记：<code>/cimg scan</code>。',
         unnamedArgumentList: [
             Arg.fromProps({
-                description: '生图提示词或 open（打开悬浮窗）',
-                typeList: [ArgType.STRING],
-                isRequired: true,
+                description: 'open 或 scan',
+                typeList: [ctx.ARGUMENT_TYPE.STRING],
+                isRequired: false,
             }),
         ],
-        callback: async (namedArgs, unnamedArgs) => {
-            const input = String(unnamedArgs || '').trim();
-            if (input.toLowerCase() === 'open') {
-                openFloatingWindow();
+        callback: async (_, unnamedArgs) => {
+            const cmd = String(unnamedArgs || 'open').trim().toLowerCase();
+            if (cmd === 'scan') {
+                const chat = getCtx()?.chat || [];
+                let idx = chat.length - 1;
+                while (idx >= 0 && chat[idx]?.is_user) idx--;
+                if (idx >= 0) await processMessageMarkers(idx, { forceManual: true });
                 return '';
             }
-            const s = getSettings();
-            if (!s.enabled) {
-                notify('warning', '插件当前已禁用');
-                return '';
-            }
-            if (!input) {
-                notify('warning', '请提供提示词内容');
-                return '';
-            }
-            const profile = getActiveApiProfile();
-            const presetName = String(namedArgs.preset || '').trim();
-            const preset = (presetName
-                ? s.promptPresets.find(p => p.name === presetName || p.name.includes(presetName))
-                : null) || getActivePreset();
-
-            let promptText = input;
-            if (String(namedArgs.mode || '').toLowerCase() === 'llm') {
-                promptText = await enhancePromptWithLLM({
-                    sourceText: input,
-                    systemPrompt: preset.systemPrompt,
-                    useChatContext: s.llmUseChatContext,
-                    contextMessages: s.llmContextMessages,
-                });
-            }
-
-            const finalPrompt = buildFinalPrompt(promptText, preset);
-            const sz = namedArgs.size
-                ? parseSize(namedArgs.size, profile.width, profile.height)
-                : parseSize(preset.recommendedSize, profile.width, profile.height);
-
-            isGenerating = true;
-            updateFloatingIndicators();
-            try {
-                const result = await generateImage({
-                    profile,
-                    prompt: finalPrompt,
-                    negativePrompt: preset.negativePrompt || '',
-                    width: sz.width,
-                    height: sz.height,
-                    n: 1,
-                });
-                const savedUrl = await persistImageToServer(result.images[0], s.saveToServer);
-                pushHistory({
-                    url: savedUrl,
-                    prompt: finalPrompt,
-                    negativePrompt: preset.negativePrompt || '',
-                    presetName: preset.name,
-                    profileName: profile.name,
-                    size: `${sz.width}x${sz.height}`,
-                });
-
-                if (String(namedArgs.insert || 'on').toLowerCase() !== 'off') {
-                    await attachImageToMessage(getCtx()?.chat?.length - 1, savedUrl, finalPrompt.slice(0, 80));
-                }
-                return savedUrl;
-            } finally {
-                isGenerating = false;
-                updateFloatingIndicators();
-            }
+            openFloatingWindow();
+            return '';
         },
     }));
 }
@@ -2035,26 +2351,18 @@ async function init() {
     const ctx = getCtx();
     if (!ctx) return;
 
-    // 1. Minimal launcher card in Extensions drawer
-    const settingsHtml = await loadTemplateHtml('settings');
-    const mount = document.getElementById('extensions_settings2') || document.getElementById('extensions_settings');
-    if (mount) {
-        mount.insertAdjacentHTML('beforeend', settingsHtml);
-    }
-
-    // 2. Unified floating ball + floating window mounted to document.body
-    const panelHtml = await loadTemplateHtml('panel');
+    // Sole entry: mount only floating icon + unified floating window onto document.body
+    const panelHtml = await loadPanelHtml();
     document.body.insertAdjacentHTML('beforeend', panelHtml);
 
-    // 3. Render initial state and wire events
     renderApiPanel();
     renderPresetPanel();
-    renderChatPanel();
+    renderSettingsPanels();
+    renderCharactersPanel();
     renderSnippetList();
     renderGallery();
     applyPresetDefaultsToStudio(getActivePreset());
 
-    bindLauncherEvents();
     bindPanelEvents();
     setupFabDragging();
     setupWindowDraggingAndResize();
@@ -2063,34 +2371,21 @@ async function init() {
     syncFloatingBall();
     applyWindowGeometry();
     syncPromptInjection();
-    syncInputButton();
-    syncMessageButtons();
 
     const { eventSource, event_types } = ctx;
     if (eventSource && event_types) {
-        eventSource.on(event_types.CHARACTER_MESSAGE_RENDERED, idx => {
-            const el = document.querySelector(`.mes[mesid="${idx}"]`);
-            if (el) ensureMessageButton(el);
-        });
-        eventSource.on(event_types.USER_MESSAGE_RENDERED, idx => {
-            const el = document.querySelector(`.mes[mesid="${idx}"]`);
-            if (el) ensureMessageButton(el);
-        });
         eventSource.on(event_types.CHAT_CHANGED, () => {
             setTimeout(() => {
-                studioMessageIndex = null;
-                syncTargetBar();
-                syncMessageButtons();
-                syncInputButton();
                 syncPromptInjection();
+                renderStudioCharChips();
             }, 150);
         });
         eventSource.on(event_types.MESSAGE_RECEIVED, idx => {
-            handleAutoDetectMessage(idx);
+            processMessageMarkers(idx);
         });
     }
 
-    console.log('[CustomImageGen] 悬浮窗版扩展加载完成');
+    console.log('[CustomImageGen] v1.2.0 悬浮窗单入口版加载完成');
 }
 
 export function onEnable() {
@@ -2099,10 +2394,8 @@ export function onEnable() {
     saveSettings();
     const cb = document.getElementById('cig_enabled');
     if (cb) cb.checked = true;
-    syncFloatingBall();
-    syncMessageButtons();
-    syncInputButton();
     syncPromptInjection();
+    syncFloatingBall();
 }
 
 export function onDisable() {
@@ -2111,10 +2404,8 @@ export function onDisable() {
     saveSettings();
     const cb = document.getElementById('cig_enabled');
     if (cb) cb.checked = false;
-    closeFloatingWindow();
-    syncMessageButtons();
-    syncInputButton();
     syncPromptInjection();
+    closeFloatingWindow();
 }
 
 (() => {

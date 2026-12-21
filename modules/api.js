@@ -1,4 +1,4 @@
-import { API_TYPES } from './defaults.js';
+import { API_TYPES, PROMPT_API_MODES } from './defaults.js';
 import {
     alignTo16,
     extractByPath,
@@ -6,6 +6,7 @@ import {
     looksLikeJson,
     parseOptionalJsonObject,
 } from './parsers.js';
+import { parseExtractedCharacterJson } from './characters.js';
 
 /**
  * Get current SillyTavern context safely.
@@ -359,71 +360,247 @@ export async function persistImageToServer(imageItem, shouldSave = true) {
 }
 
 /**
- * Use SillyTavern's active LLM connection to expand/craft an image generation prompt.
+ * Resolve OpenAI-compatible Chat Completions URL from a base URL or full endpoint URL.
+ * @param {string} rawUrl
+ * @returns {string}
+ */
+export function resolveChatCompletionsUrl(rawUrl) {
+    const trimmed = String(rawUrl || '').trim().replace(/\/+$/, '');
+    if (!trimmed) {
+        throw new Error('请先在「设置 → 识图词 API」中填写 Chat Completions API 地址');
+    }
+    if (/\/chat\/completions$/i.test(trimmed)) return trimmed;
+    if (/\/v1$/i.test(trimmed)) return `${trimmed}/chat/completions`;
+    return `${trimmed}/v1/chat/completions`;
+}
+
+/**
+ * Build chat completion HTTP request object (exported for unit testing).
  * @param {object} params
- * @param {string} params.sourceText
+ * @returns {{ url: string, headers: Record<string, string>, body: object }}
+ */
+export function buildPromptLLMRequest({ promptApi, systemPrompt, userPrompt }) {
+    const url = resolveChatCompletionsUrl(promptApi?.baseUrl);
+    const customHeaders = parseOptionalJsonObject(promptApi?.headersJson || '{}', '提示词 API Headers JSON');
+    /** @type {Record<string, string>} */
+    const headers = {
+        'Content-Type': 'application/json',
+        ...Object.fromEntries(Object.entries(customHeaders).map(([k, v]) => [k, String(v)])),
+    };
+    const apiKey = String(promptApi?.apiKey || '').trim();
+    if (apiKey && !Object.keys(headers).some(k => k.toLowerCase() === 'authorization')) {
+        headers.Authorization = `Bearer ${apiKey}`;
+    }
+
+    const messages = [];
+    if (systemPrompt && systemPrompt.trim()) {
+        messages.push({ role: 'system', content: systemPrompt.trim() });
+    }
+    messages.push({ role: 'user', content: String(userPrompt || '').trim() });
+
+    const body = {
+        model: String(promptApi?.model || 'gpt-4o-mini').trim(),
+        messages,
+        temperature: Number.isFinite(Number(promptApi?.temperature)) ? Number(promptApi.temperature) : 0.4,
+        max_tokens: Math.max(64, Number(promptApi?.maxTokens) || 1024),
+        stream: false,
+    };
+
+    return { url, headers, body };
+}
+
+/**
+ * Call either the plugin's standalone OpenAI-compatible prompt API or SillyTavern's active LLM.
+ * @param {object} params
+ * @param {object} params.promptApi
  * @param {string} params.systemPrompt
- * @param {boolean} [params.useChatContext]
- * @param {number} [params.contextMessages]
- * @param {number|null} [params.messageIndex]
+ * @param {string} params.userPrompt
+ * @param {AbortSignal} [params.signal]
  * @returns {Promise<string>}
  */
-export async function enhancePromptWithLLM({
-    sourceText,
-    systemPrompt,
-    useChatContext = true,
-    contextMessages = 4,
-    messageIndex = null,
-}) {
-    const ctx = getCtx();
-    if (!ctx) throw new Error('无法获取 SillyTavern 上下文');
+export async function callPromptLLM({ promptApi, systemPrompt, userPrompt, signal }) {
+    const mode = promptApi?.mode || PROMPT_API_MODES.STANDALONE;
 
-    const sys = String(systemPrompt || '').trim();
-    const parts = [];
+    if (mode === PROMPT_API_MODES.STANDALONE) {
+        const req = buildPromptLLMRequest({ promptApi, systemPrompt, userPrompt });
+        const timeoutMs = Math.max(10, Number(promptApi?.timeoutSec) || 60) * 1000;
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(new Error('提示词 API 请求超时')), timeoutMs);
+        const onExternalAbort = () => controller.abort(signal.reason);
+        if (signal) {
+            if (signal.aborted) {
+                clearTimeout(timer);
+                throw new Error('请求已取消');
+            }
+            signal.addEventListener('abort', onExternalAbort, { once: true });
+        }
 
-    if (useChatContext && Array.isArray(ctx.chat) && ctx.chat.length > 0 && contextMessages > 0) {
-        const endIdx = messageIndex !== null && messageIndex >= 0
-            ? Math.min(ctx.chat.length, messageIndex + 1)
-            : ctx.chat.length;
-        const startIdx = Math.max(0, endIdx - contextMessages);
-        const recent = ctx.chat
-            .slice(startIdx, endIdx)
-            .filter(m => m && m.mes)
-            .map(m => `${m.name || (m.is_user ? ctx.name1 : ctx.name2) || 'Speaker'}: ${String(m.mes).replace(/<[^>]+>/g, '').trim()}`)
-            .join('\n\n');
-        if (recent) {
-            parts.push(`【近期对话上下文】\n${recent}`);
+        try {
+            let fetchUrl = req.url;
+            const headers = { ...req.headers };
+            if (promptApi?.useCorsProxy) {
+                const ctx = getCtx();
+                Object.assign(headers, ctx?.getRequestHeaders?.() || {});
+                fetchUrl = `/proxy/${req.url}`;
+            }
+
+            const res = await fetch(fetchUrl, {
+                method: 'POST',
+                headers,
+                body: JSON.stringify(req.body),
+                signal: controller.signal,
+            });
+            const data = await res.json().catch(() => null);
+            if (!res.ok) {
+                const msg = data?.error?.message || data?.message || data?.detail || `HTTP ${res.status}`;
+                throw new Error(`提示词 API 调用失败：${msg}`);
+            }
+            const content = data?.choices?.[0]?.message?.content ?? data?.choices?.[0]?.text ?? '';
+            const cleaned = cleanLLMOutput(content);
+            if (!cleaned) {
+                throw new Error('提示词 API 未返回有效文本内容');
+            }
+            return cleaned;
+        } finally {
+            clearTimeout(timer);
+            if (signal) signal.removeEventListener('abort', onExternalAbort);
         }
     }
 
-    if (sourceText && sourceText.trim()) {
-        parts.push(`【目标画面 / 核心输入】\n${sourceText.trim()}`);
-    }
-
-    const userPrompt = parts.join('\n\n') || '请根据当前场景生成一段适合配图的画面提示词。';
+    // Fallback: reuse SillyTavern's active chat completion connection
+    const ctx = getCtx();
+    if (!ctx) throw new Error('无法获取 SillyTavern 上下文');
 
     let output = '';
     if (typeof ctx.generateRaw === 'function') {
         output = await ctx.generateRaw({
-            systemPrompt: sys || undefined,
+            systemPrompt: systemPrompt?.trim() || undefined,
             prompt: userPrompt,
         });
     } else if (typeof ctx.generateQuietPrompt === 'function') {
         output = await ctx.generateQuietPrompt({
-            quietPrompt: sys ? `${sys}\n\n${userPrompt}` : userPrompt,
+            quietPrompt: systemPrompt?.trim() ? `${systemPrompt.trim()}\n\n${userPrompt}` : userPrompt,
         });
     } else {
         throw new Error('当前 SillyTavern 版本不支持 generateRaw / generateQuietPrompt');
     }
 
-    const cleaned = String(output || '')
+    const cleaned = cleanLLMOutput(output);
+    if (!cleaned) {
+        throw new Error('酒馆 LLM 未返回有效的提示词内容');
+    }
+    return cleaned;
+}
+
+function cleanLLMOutput(output) {
+    return String(output || '')
         .trim()
         .replace(/^```(?:json|text|markdown)?\s*\r?\n/i, '')
         .replace(/\r?\n```\s*$/, '')
         .trim();
+}
 
-    if (!cleaned) {
-        throw new Error('LLM 未返回有效的提示词内容');
+/**
+ * Use the configured prompt API (standalone or ST) to analyze story prose + character profiles
+ * and produce a ready-to-use image generation prompt.
+ * @param {object} params
+ * @returns {Promise<string>}
+ */
+export async function enhancePromptWithLLM({
+    promptApi,
+    sourceText,
+    markerNote = '',
+    characterContextText = '',
+    systemPrompt,
+    useChatContext = true,
+    contextMessages = 4,
+    messageIndex = null,
+    signal,
+}) {
+    const ctx = getCtx();
+    const parts = [];
+
+    if (characterContextText && characterContextText.trim()) {
+        parts.push(characterContextText.trim());
     }
-    return cleaned;
+
+    if (useChatContext && ctx && Array.isArray(ctx.chat) && ctx.chat.length > 0 && contextMessages > 0) {
+        const endIdx = messageIndex !== null && messageIndex >= 0
+            ? Math.min(ctx.chat.length, messageIndex)
+            : ctx.chat.length;
+        const startIdx = Math.max(0, endIdx - contextMessages);
+        const recent = ctx.chat
+            .slice(startIdx, endIdx)
+            .filter(m => m && m.mes)
+            .map(m => `${m.name || (m.is_user ? ctx.name1 : ctx.name2) || 'Speaker'}: ${String(m.mes).replace(/!\[[^\]]*\]\([^)]+\)/g, '').replace(/<[^>]+>/g, '').trim()}`)
+            .filter(Boolean)
+            .join('\n\n');
+        if (recent) {
+            parts.push(`【前文参考（仅作场景与穿着连续性参考，勿把无关旧场景画进来）】\n${recent.slice(-2400)}`);
+        }
+    }
+
+    if (sourceText && sourceText.trim()) {
+        parts.push(`【当前正文与配图位置】\n${sourceText.trim()}`);
+    }
+
+    if (markerNote && markerNote.trim()) {
+        parts.push(`【主 AI 给出的画面焦点提示】\n${markerNote.trim()}`);
+    }
+
+    const userPrompt = parts.join('\n\n') || '请根据当前场景生成一段适合配图的画面提示词。';
+    const sys = [
+        String(systemPrompt || '').trim(),
+        '补充任务：请识别【当前正文与配图位置】中与插入点最相关的一帧静态画面，并严格融合【角色外貌与服装档案】中的外貌、外观特征和当前穿搭（除非正文中明确描写换装或变化）。只输出最终可直接送入生图 API 的提示词本身。',
+    ].filter(Boolean).join('\n\n');
+
+    return await callPromptLLM({
+        promptApi: promptApi || { mode: PROMPT_API_MODES.SILLYTAVERN },
+        systemPrompt: sys,
+        userPrompt,
+        signal,
+    });
+}
+
+/**
+ * Use the configured prompt API to extract/update a character's appearance,
+ * distinguishing visual features, and current outfit from prose or card text.
+ * @param {object} params
+ * @returns {Promise<{ name?: string, appearance?: string, features?: string, outfit?: string, negativeHints?: string }>}
+ */
+export async function extractCharacterProfileWithLLM({
+    promptApi,
+    sourceText,
+    targetName = '',
+    existingProfile = null,
+}) {
+    const sys = [
+        '你是一名视觉角色档案整理助手。请从给出的文本中提取指定角色的视觉外貌、外观特征与当前服装信息，并严格返回单个 JSON 对象：',
+        '{"name":"角色名","appearance":"相对固定的基础外貌（年龄段/性别/身高体型/脸型/肤色等）","features":"外观细节（发型发色/瞳色/痣疤/耳饰/常驻饰品/气质等）","outfit":"当前穿着的衣服与鞋包配饰","negativeHints":"避免画错的负面特征（可选，留空也可）"}',
+        '规则：',
+        '- 若提供了现有档案，保留其中仍有效且正文未推翻的固定外貌/外观特征；如果正文明确写了换装，则用最新衣服更新 outfit。',
+        '- 用简洁、具体、适合生图提示词引用的中文描写。',
+        '- 只输出合法 JSON 对象，不要附加任何解释或 Markdown 代码块。',
+    ].join('\n');
+
+    const parts = [];
+    if (targetName) parts.push(`【目标角色】${targetName}`);
+    if (existingProfile) {
+        parts.push(`【现有档案】\n${JSON.stringify({
+            name: existingProfile.name,
+            appearance: existingProfile.appearance,
+            features: existingProfile.features,
+            outfit: existingProfile.outfit,
+            negativeHints: existingProfile.negativeHints,
+        }, null, 2)}`);
+    }
+    parts.push(`【待分析文本】\n${String(sourceText || '').trim().slice(0, 5000)}`);
+
+    const raw = await callPromptLLM({
+        promptApi: promptApi || { mode: PROMPT_API_MODES.SILLYTAVERN },
+        systemPrompt: sys,
+        userPrompt: parts.join('\n\n'),
+    });
+
+    return parseExtractedCharacterJson(raw);
 }

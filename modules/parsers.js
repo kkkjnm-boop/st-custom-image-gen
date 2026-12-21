@@ -612,3 +612,127 @@ export function parseOptionalJsonObject(text, label = 'JSON') {
     }
     return parsed;
 }
+
+/**
+ * Escape a string for literal usage inside a RegExp.
+ * @param {string} str
+ * @returns {string}
+ */
+export function escapeRegExp(str) {
+    return String(str || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * Build a global RegExp matching the user's unique marker token, optionally
+ * accepting an inline focus note like [[CIG_IMAGE: 雨夜回头]].
+ * @param {string} markerToken
+ * @returns {RegExp}
+ */
+export function buildMarkerRegex(markerToken = '[[CIG_IMAGE]]') {
+    const token = String(markerToken || '[[CIG_IMAGE]]').trim();
+    if (!token) {
+        throw new Error('独特生图标记不能为空');
+    }
+
+    // Match [[TOKEN]] / [[TOKEN: optional note]]
+    const doubleBracket = token.match(/^\[\[(.+?)\]\]$/);
+    if (doubleBracket) {
+        const inner = escapeRegExp(doubleBracket[1].trim());
+        return new RegExp(`\\[\\[${inner}(?:\\s*[:：]\\s*([^\\]]*?))?\\]\\]`, 'g');
+    }
+
+    // Match <<TOKEN>> / <<TOKEN: optional note>>
+    const angleBracket = token.match(/^<<(.+?)>>$/);
+    if (angleBracket) {
+        const inner = escapeRegExp(angleBracket[1].trim());
+        return new RegExp(`<<${inner}(?:\\s*[:：]\\s*([^>]*?))?>>`, 'g');
+    }
+
+    // Match [TOKEN] / [TOKEN: optional note]
+    const singleBracket = token.match(/^\[(.+?)\]$/);
+    if (singleBracket) {
+        const inner = escapeRegExp(singleBracket[1].trim());
+        return new RegExp(`\\[${inner}(?:\\s*[:：]\\s*([^\\]]*?))?\\]`, 'g');
+    }
+
+    // Fallback: literal exact token
+    return new RegExp(escapeRegExp(token), 'g');
+}
+
+/**
+ * Find all unique image markers inside a message text.
+ * @param {string} text
+ * @param {string} markerToken
+ * @returns {Array<{ raw: string, note: string, start: number, end: number }>}
+ */
+export function findImageMarkers(text, markerToken = '[[CIG_IMAGE]]') {
+    const source = String(text || '');
+    if (!source) return [];
+    const regex = buildMarkerRegex(markerToken);
+    const results = [];
+    let match;
+    while ((match = regex.exec(source)) !== null) {
+        results.push({
+            raw: match[0],
+            note: String(match[1] || '').trim(),
+            start: match.index,
+            end: match.index + match[0].length,
+        });
+        if (match[0].length === 0) regex.lastIndex++;
+    }
+    return results;
+}
+
+/**
+ * Extract clean surrounding story prose around a marker position.
+ * @param {string} text
+ * @param {number} start
+ * @param {number} end
+ * @param {number} [beforeChars]
+ * @param {number} [afterChars]
+ * @param {string} [markerToken]
+ * @returns {string}
+ */
+export function extractContextAroundMarker(
+    text,
+    start,
+    end,
+    beforeChars = 700,
+    afterChars = 220,
+    markerToken = '[[CIG_IMAGE]]',
+) {
+    const source = String(text || '');
+    const beforeRaw = source.slice(Math.max(0, start - Math.max(0, Number(beforeChars) || 700)), start);
+    const afterRaw = source.slice(end, Math.min(source.length, end + Math.max(0, Number(afterChars) || 220)));
+
+    const cleanFragment = frag => {
+        let out = frag.replace(/!\[[^\]]*\]\([^)]+\)/g, '');
+        try {
+            out = out.replace(buildMarkerRegex(markerToken), '');
+        } catch {
+            // ignore invalid marker regex during cleanup
+        }
+        return out.replace(/<[^>]+>/g, '').trim();
+    };
+
+    const before = cleanFragment(beforeRaw);
+    const after = cleanFragment(afterRaw);
+
+    if (before && after) {
+        return `${before}\n【← 配图插入点】\n${after}`;
+    }
+    return before || after;
+}
+
+/**
+ * Replace a character range in text safely.
+ * @param {string} text
+ * @param {number} start
+ * @param {number} end
+ * @param {string} replacement
+ * @returns {string}
+ */
+export function replaceMarkerRange(text, start, end, replacement) {
+    const source = String(text || '');
+    return `${source.slice(0, start)}${replacement}${source.slice(end)}`;
+}
