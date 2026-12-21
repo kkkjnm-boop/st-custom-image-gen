@@ -646,29 +646,86 @@ export function buildMarkerRegex(markerToken = '[[CIG_IMAGE]]') {
         throw new Error('独特生图标记不能为空');
     }
 
-    // Match [[TOKEN]] / [[TOKEN: optional note]]
+    // Match [[TOKEN]] / [[TOKEN: optional note]] / [[TOKEN：optional note]] / [[TOKEN optional note]]
     const doubleBracket = token.match(/^\[\[(.+?)\]\]$/);
     if (doubleBracket) {
         const inner = escapeRegExp(doubleBracket[1].trim());
-        return new RegExp(`\\[\\[${inner}(?:\\s*[:：]\\s*([^\\]]*?))?\\]\\]`, 'g');
+        return new RegExp(`\\[\\[\\s*${inner}(?:\\s*(?:[:：|]|\\s+)\\s*([^\\]]*?))?\\s*\\]\\]`, 'g');
     }
 
     // Match <<TOKEN>> / <<TOKEN: optional note>>
     const angleBracket = token.match(/^<<(.+?)>>$/);
     if (angleBracket) {
         const inner = escapeRegExp(angleBracket[1].trim());
-        return new RegExp(`<<${inner}(?:\\s*[:：]\\s*([^>]*?))?>>`, 'g');
+        return new RegExp(`<<\\s*${inner}(?:\\s*(?:[:：|]|\\s+)\\s*([^>]*?))?\\s*>>`, 'g');
     }
 
     // Match [TOKEN] / [TOKEN: optional note]
     const singleBracket = token.match(/^\[(.+?)\]$/);
     if (singleBracket) {
         const inner = escapeRegExp(singleBracket[1].trim());
-        return new RegExp(`\\[${inner}(?:\\s*[:：]\\s*([^\\]]*?))?\\]`, 'g');
+        return new RegExp(`\\[\\s*${inner}(?:\\s*(?:[:：|]|\\s+)\\s*([^\\]]*?))?\\s*\\]`, 'g');
     }
 
-    // Fallback: literal exact token
+    // Fallback: literal exact token (optionally with : note up to newline)
     return new RegExp(escapeRegExp(token), 'g');
+}
+
+/**
+ * Render the main-AI injection template so BOTH `[[CIG_IMAGE]]` and `[[CIG_IMAGE: example]]`
+ * strictly match the user's configured `markerToken`.
+ * @param {string} rawTemplate
+ * @param {string} markerToken
+ * @returns {string}
+ */
+export function renderInjectTemplate(rawTemplate, markerToken = '[[CIG_IMAGE]]') {
+    const tpl = String(rawTemplate || '').trim();
+    const token = String(markerToken || '[[CIG_IMAGE]]').trim() || '[[CIG_IMAGE]]';
+    if (!tpl) return '';
+
+    const formatWithNote = note => {
+        const cleanNote = String(note || '').trim();
+        if (!cleanNote) return token;
+        const db = token.match(/^\[\[(.+?)\]\]$/);
+        if (db) return `[[${db[1].trim()}: ${cleanNote}]]`;
+        const ab = token.match(/^<<(.+?)>>$/);
+        if (ab) return `<<${ab[1].trim()}: ${cleanNote}>>`;
+        const sb = token.match(/^\[(.+?)\]$/);
+        if (sb) return `[${sb[1].trim()}: ${cleanNote}]`;
+        return token;
+    };
+
+    return tpl
+        .replace(/\[\[\s*CIG_IMAGE\s*[:：]\s*([^\]]+?)\s*\]\]/g, (_m, note) => formatWithNote(note))
+        .replace(/\[\[\s*CIG_IMAGE\s*\]\]/g, token);
+}
+
+/**
+ * Detect whether a character index in `text` sits inside an open XML/HTML wrapper tag
+ * (e.g. `<ta_zh>...</ta_zh>`), where raw HTML `<img>` renders reliably in-place while
+ * Markdown `![](...)` may be ignored by Markdown parsers.
+ * @param {string} text
+ * @param {number} index
+ * @returns {boolean}
+ */
+export function isPositionInsideXmlTag(text, index) {
+    const before = String(text || '').slice(0, Math.max(0, Number(index) || 0));
+    const stack = [];
+    const tagRe = /<(\/)?([a-zA-Z][\w:-]*)(?:\s[^<>]*?)?(\/)?>/g;
+    let m;
+    while ((m = tagRe.exec(before)) !== null) {
+        const isClosing = Boolean(m[1]);
+        const name = m[2].toLowerCase();
+        const isSelfClosing = Boolean(m[3]) || ['br', 'hr', 'img', 'input', 'meta', 'link'].includes(name);
+        if (isSelfClosing) continue;
+        if (!isClosing) {
+            stack.push(name);
+        } else {
+            const pos = stack.lastIndexOf(name);
+            if (pos !== -1) stack.splice(pos);
+        }
+    }
+    return stack.length > 0;
 }
 
 /**

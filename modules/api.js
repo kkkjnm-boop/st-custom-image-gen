@@ -644,7 +644,7 @@ export async function persistImageToServer(imageItem, shouldSave = true) {
 export function resolveChatCompletionsUrl(rawUrl) {
     const trimmed = String(rawUrl || '').trim().replace(/\/+$/, '');
     if (!trimmed) {
-        throw new Error('请先在「设置 → 识图词 API」中填写 Chat Completions API 地址');
+        throw new Error('请先在「设置 → Tag生成 API」中填写 Chat Completions API 地址');
     }
     if (/\/chat\/completions$/i.test(trimmed)) return trimmed;
     if (/\/v1$/i.test(trimmed)) return `${trimmed}/chat/completions`;
@@ -659,7 +659,7 @@ export function resolveChatCompletionsUrl(rawUrl) {
 export function resolveModelsUrl(rawUrl) {
     const trimmed = String(rawUrl || '').trim().replace(/\/+$/, '');
     if (!trimmed) {
-        throw new Error('请先填写识图词 API 地址');
+        throw new Error('请先填写Tag生成 API 地址');
     }
     if (/\/models$/i.test(trimmed)) return trimmed;
     if (/\/chat\/completions$/i.test(trimmed)) {
@@ -706,7 +706,7 @@ function parseModelListPayload(payload) {
 export async function fetchPromptModels(promptApi) {
     const trimmed = String(promptApi?.baseUrl || '').trim().replace(/\/+$/, '');
     if (!trimmed) {
-        throw new Error('请先填写识图词 API 地址');
+        throw new Error('请先填写Tag生成 API 地址');
     }
     const primaryUrl = resolveModelsUrl(trimmed);
     const candidateUrls = [primaryUrl];
@@ -784,7 +784,7 @@ export async function fetchPromptModels(promptApi) {
 
         const msg = attempt.data?.error?.message || attempt.data?.message || attempt.data?.detail || `HTTP ${attempt.status}`;
         if (attempt.status === 401 || attempt.status === 403) {
-            throw new Error(`鉴权失败 (${attempt.status})：请检查识图词 API Key（${msg}）`);
+            throw new Error(`鉴权失败 (${attempt.status})：请检查Tag生成 API Key（${msg}）`);
         }
         lastError = new Error(`HTTP ${attempt.status}: ${msg}`);
     }
@@ -975,19 +975,28 @@ const SNIPPET_KEYWORD_ALIASES = [
 export function selectRelevantPromptSnippets(snippets = [], {
     queryText = '',
     presetCategory = '',
-    maxChars = 7800,
-    maxExamples = 2,
-    maxAnimeGroups = 2,
+    maxChars = 16000,
+    maxExamples = 6,
+    maxAnimeGroups = 4,
 } = {}) {
     if (!Array.isArray(snippets) || snippets.length === 0) return [];
     const usable = snippets.filter(s => s && s.enabled !== false && typeof s.prompt === 'string' && s.prompt.trim());
     if (usable.length === 0) return [];
 
+    // Fast path: if all enabled snippets fit comfortably within maxChars, send EVERY enabled snippet directly!
+    const totalUsableChars = usable.reduce((sum, item) => sum + String(item.title || '').length + String(item.prompt || '').length + 24, 0);
+    if (totalUsableChars <= maxChars) {
+        return usable;
+    }
+
     const core = [];
+    const custom = [];
     const animeGroups = [];
     const candidates = [];
     for (const item of usable) {
-        if (item.kind === 'rule' || item.kind === 'vocab') {
+        if (item.source && item.source !== 'builtin') {
+            custom.push(item);
+        } else if (item.kind === 'rule' || item.kind === 'vocab') {
             core.push(item);
         } else if (item.kind === 'anime_tags') {
             animeGroups.push(item);
@@ -1011,7 +1020,7 @@ export function selectRelevantPromptSnippets(snippets = [], {
 
     const isTagPreset = /tag|标签/i.test(presetCategory);
 
-    // Match anime series / character tag libraries ONLY when the story/profile mentions them
+    // Match anime series / character tag libraries against card name + recent chat + scene + marker note
     const matchedAnime = [];
     for (let idx = 0; idx < animeGroups.length; idx++) {
         const item = animeGroups[idx];
@@ -1030,6 +1039,11 @@ export function selectRelevantPromptSnippets(snippets = [], {
     }
     matchedAnime.sort((a, b) => (b.score - a.score) || (a.idx - b.idx));
 
+    // If user manually narrowed animeGroups to <= 3 enabled cards and none matched by keyword, still include them
+    const animePool = matchedAnime.length > 0
+        ? matchedAnime.map(x => x.item)
+        : (animeGroups.length <= 3 ? animeGroups : []);
+
     const scoredCandidates = candidates.map((item, idx) => {
         const title = String(item.title || '').toLowerCase();
         const cat = String(item.category || '').toLowerCase();
@@ -1038,7 +1052,6 @@ export function selectRelevantPromptSnippets(snippets = [], {
 
         let score = 0;
         if (item.origin === 'official_moss') score += 2;
-        if (item.source !== 'builtin') score += 3;
         if (isTagPreset && (tags.includes('tag') || tags.includes('标签'))) score += 8;
         if (!isTagPreset && tags.includes('同人')) score += 1.5;
 
@@ -1058,34 +1071,38 @@ export function selectRelevantPromptSnippets(snippets = [], {
 
     const selected = [];
     let usedChars = 0;
-    for (const item of core) {
+    const tryAdd = item => {
         const entryCost = String(item.title || '').length + String(item.prompt || '').length + 24;
         if (usedChars + entryCost <= maxChars || selected.length === 0) {
             selected.push(item);
             usedChars += entryCost;
+            return true;
         }
+        return false;
+    };
+
+    // 1. Always include user-imported/manual enabled snippets first
+    for (const item of custom) {
+        tryAdd(item);
     }
 
+    // 2. Always include enabled core MOSS rules & vocab
+    for (const item of core) {
+        tryAdd(item);
+    }
+
+    // 3. Include matched (or user-narrowed) anime/character tag groups
     let animeCount = 0;
-    for (const { item } of matchedAnime) {
+    for (const item of animePool) {
         if (animeCount >= maxAnimeGroups) break;
-        const entryCost = String(item.title || '').length + String(item.prompt || '').length + 24;
-        if (usedChars + entryCost <= maxChars) {
-            selected.push(item);
-            usedChars += entryCost;
-            animeCount++;
-        }
+        if (tryAdd(item)) animeCount++;
     }
 
+    // 4. Fill remaining budget with top-scoring examples
     let exampleCount = 0;
     for (const { item } of scoredCandidates) {
         if (exampleCount >= maxExamples) break;
-        const entryCost = String(item.title || '').length + String(item.prompt || '').length + 24;
-        if (usedChars + entryCost <= maxChars) {
-            selected.push(item);
-            usedChars += entryCost;
-            exampleCount++;
-        }
+        if (tryAdd(item)) exampleCount++;
     }
 
     return selected;
@@ -1121,16 +1138,16 @@ export function estimateTokenCount(text) {
 /**
  * Compute token statistics for the enabled Prompt Library entries:
  * - enabledTotalTokens: sum of all enabled snippets
- * - coreTokens: enabled core rules + vocab (always injected)
- * - maxInjectTokens: realistic upper bound injected into a single Prompt AI call under maxChars budget
+ * - coreTokens: enabled core rules + vocab + custom snippets (always injected)
+ * - maxInjectTokens: realistic upper bound injected into a single Tag生成AI call under maxChars budget
  * @param {Array<object>} snippets
  * @param {{ maxChars?: number, maxExamples?: number, maxAnimeGroups?: number }} [options]
  * @returns {{ enabledCount: number, totalCount: number, enabledTotalTokens: number, coreTokens: number, maxInjectTokens: number }}
  */
 export function computePromptLibraryTokenStats(snippets = [], {
-    maxChars = 7800,
-    maxExamples = 2,
-    maxAnimeGroups = 2,
+    maxChars = 16000,
+    maxExamples = 6,
+    maxAnimeGroups = 4,
 } = {}) {
     if (!Array.isArray(snippets) || snippets.length === 0) {
         return { enabledCount: 0, totalCount: 0, enabledTotalTokens: 0, coreTokens: 0, maxInjectTokens: 0 };
@@ -1146,22 +1163,33 @@ export function computePromptLibraryTokenStats(snippets = [], {
     });
 
     const enabledTotalTokens = entryMeta.reduce((sum, x) => sum + x.tokens, 0);
-    const coreEntries = entryMeta.filter(x => x.item.kind === 'rule' || x.item.kind === 'vocab');
+    const totalChars = entryMeta.reduce((sum, x) => sum + x.chars, 0);
+    const coreEntries = entryMeta.filter(x => (x.item.source && x.item.source !== 'builtin') || x.item.kind === 'rule' || x.item.kind === 'vocab');
+    const coreTokens = coreEntries.reduce((sum, x) => sum + x.tokens, 0);
+
+    if (totalChars <= maxChars) {
+        return {
+            enabledCount: enabled.length,
+            totalCount: snippets.length,
+            enabledTotalTokens,
+            coreTokens,
+            maxInjectTokens: enabledTotalTokens,
+        };
+    }
+
     const animeEntries = entryMeta
-        .filter(x => x.item.kind === 'anime_tags')
+        .filter(x => (!x.item.source || x.item.source === 'builtin') && x.item.kind === 'anime_tags')
         .sort((a, b) => b.tokens - a.tokens);
     const otherEntries = entryMeta
-        .filter(x => x.item.kind !== 'rule' && x.item.kind !== 'vocab' && x.item.kind !== 'anime_tags')
+        .filter(x => (!x.item.source || x.item.source === 'builtin') && x.item.kind !== 'rule' && x.item.kind !== 'vocab' && x.item.kind !== 'anime_tags')
         .sort((a, b) => b.tokens - a.tokens);
 
     let usedChars = 0;
-    let coreTokens = 0;
     let maxInjectTokens = 0;
 
     for (const x of coreEntries) {
         if (usedChars + x.chars <= maxChars || maxInjectTokens === 0) {
             usedChars += x.chars;
-            coreTokens += x.tokens;
             maxInjectTokens += x.tokens;
         }
     }
@@ -1196,7 +1224,7 @@ export function computePromptLibraryTokenStats(snippets = [], {
 }
 
 /**
- * Use the configured prompt API (standalone or ST) to analyze story prose + character profiles
+ * Use the configured Tag生成 API (standalone or ST) to analyze story prose + character profiles
  * + official MOSS & anime tag prompt library and produce a ready-to-use image generation prompt (<= 2000 chars).
  * @param {object} params
  * @returns {Promise<string>}
@@ -1222,34 +1250,43 @@ export async function enhancePromptWithLLM({
         parts.push(characterContextText.trim());
     }
 
-    if (autoIncludePromptLibrary && Array.isArray(promptSnippets) && promptSnippets.length > 0) {
-        const selected = selectRelevantPromptSnippets(promptSnippets, {
-            queryText: `${characterContextText || ''}\n${sourceText || ''}\n${markerNote || ''}`,
-            presetCategory,
-            maxChars: 7800,
-            maxExamples: 2,
-            maxAnimeGroups: 2,
-        });
-        const libraryText = formatPromptLibraryForLLM(selected);
-        if (libraryText) {
-            parts.push(`【参考提示词库（已启用的官方 MOSS 规范、视角/姿势词库、动漫作品/角色 Tag 表与精选范例；请尽可能优先复用库内表达与准确 Tag，库中无对应内容时再结合正文自行撰写）】\n${libraryText}`);
-        }
-    }
-
+    let recent = '';
     if (useChatContext && ctx && Array.isArray(ctx.chat) && ctx.chat.length > 0 && contextMessages > 0) {
         const endIdx = messageIndex !== null && messageIndex >= 0
             ? Math.min(ctx.chat.length, messageIndex)
             : ctx.chat.length;
         const startIdx = Math.max(0, endIdx - contextMessages);
-        const recent = ctx.chat
+        recent = ctx.chat
             .slice(startIdx, endIdx)
             .filter(m => m && m.mes)
             .map(m => `${m.name || (m.is_user ? ctx.name1 : ctx.name2) || 'Speaker'}: ${String(m.mes).replace(/!\[[^\]]*\]\([^)]+\)/g, '').replace(/<[^>]+>/g, '').trim()}`)
             .filter(Boolean)
             .join('\n\n');
-        if (recent) {
-            parts.push(`【前文参考（仅作场景与穿着连续性参考，勿把无关旧场景画进来）】\n${recent.slice(-2400)}`);
+    }
+
+    if (autoIncludePromptLibrary && Array.isArray(promptSnippets) && promptSnippets.length > 0) {
+        const activeCard = ctx?.characters?.[ctx?.characterId];
+        const cardHint = [
+            ctx?.name2 || '',
+            activeCard?.name || '',
+            String(activeCard?.description || '').slice(0, 400),
+        ].filter(Boolean).join('\n');
+        const selected = selectRelevantPromptSnippets(promptSnippets, {
+            queryText: `${cardHint}\n${characterContextText || ''}\n${sourceText || ''}\n${markerNote || ''}\n${recent.slice(-1200)}`,
+            presetCategory,
+            maxChars: 16000,
+            maxExamples: 6,
+            maxAnimeGroups: 4,
+        });
+        const libraryText = formatPromptLibraryForLLM(selected);
+        if (libraryText) {
+            console.info(`[CustomImageGen] 已向 Tag生成AI 注入 ${selected.length} 条提示词库（约 ${estimateTokenCount(libraryText)} tok）`);
+            parts.push(`【参考提示词库（已启用的官方 MOSS 规范、视角/姿势词库、动漫作品/角色 Tag 表与自定义词条；请尽可能优先复用库内表达与准确 Tag，库中无对应内容时再结合正文自行撰写）】\n${libraryText}`);
         }
+    }
+
+    if (recent) {
+        parts.push(`【前文参考（仅作场景与穿着连续性参考，勿把无关旧场景画进来）】\n${recent.slice(-2400)}`);
     }
 
     if (sourceText && sourceText.trim()) {

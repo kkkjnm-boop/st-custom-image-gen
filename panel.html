@@ -16,7 +16,7 @@
         <div class="cig-win-title">
             <span class="cig-logo-dot"><i class="fa-solid fa-paintbrush"></i></span>
             <span>生图助手</span>
-            <span class="cig-ver-pill">v1.6.4</span>
+            <span class="cig-ver-pill">v1.6.5</span>
             <span id="cig_win_status_pill" class="cig-status-pill hidden"></span>
         </div>
         <div class="cig-win-controls">
@@ -64,7 +64,7 @@
             <div class="cig-flow-banner">
                 <div class="cig-flow-text">
                     <i class="fa-solid fa-bolt"></i>
-                    <span>自动流程：主 AI 输出 <code id="cig_st_marker_hint">[[CIG_IMAGE]]</code> → 识图 AI（结合启用词库与角色档案）→ 画师串前置 → 生图插入</span>
+                    <span>自动流程：主 AI 输出 <code id="cig_st_marker_hint">[[CIG_IMAGE]]</code> → Tag生成AI（结合启用词库与角色档案）→ 画师串前置 → 生图插入</span>
                 </div>
                 <button id="cig_st_scan_btn" type="button" class="menu_button cig-btn-sm cig-btn-accent" title="立即扫描最新 AI 回复中的生图标记并执行生图插入">
                     <i class="fa-solid fa-radar"></i> 扫描最新回复
@@ -109,12 +109,12 @@
                         <label class="cig-switch-label" for="cig_st_use_library">
                             <input id="cig_st_use_library" type="checkbox" class="cig-switch-input" checked />
                             <span class="cig-switch-track"></span>
-                            <span>启用提示词库给识图 AI</span>
+                            <span>启用提示词库给Tag生成AI</span>
                         </label>
                         <span id="cig_st_lib_badge" class="cig-count-pill">已启 0 条</span>
                         <button id="cig_st_goto_library" type="button" class="cig-link-btn">管理词库 →</button>
                     </div>
-                    <button id="cig_st_llm_btn" type="button" class="menu_button cig-btn-sm cig-btn-accent" title="用「识图词 API」识别当前正文、启用词库与角色档案，生成英文生图提示词">
+                    <button id="cig_st_llm_btn" type="button" class="menu_button cig-btn-sm cig-btn-accent" title="用「Tag生成 API」识别当前正文、启用词库与角色档案，生成英文生图提示词">
                         <i class="fa-solid fa-sparkles"></i> 识文生词
                     </button>
                 </div>
@@ -196,7 +196,7 @@
             <div class="cig-subbox cig-compact-box">
                 <label class="checkbox_label" for="cig_char_auto_maintain">
                     <input id="cig_char_auto_maintain" type="checkbox" />
-                    <span>扫到生图标记时，由「识图词 API」自动建档/更新外貌与穿搭（未扫到标记绝不发请求）</span>
+                    <span>扫到生图标记时，由「Tag生成 API」自动建档/更新外貌与穿搭（未扫到标记绝不发请求）</span>
                 </label>
                 <label class="checkbox_label" for="cig_char_auto_every">
                     <input id="cig_char_auto_every" type="checkbox" />
@@ -223,7 +223,7 @@
 
             <div id="cig_char_empty" class="cig-empty-card hidden">
                 <i class="fa-solid fa-user-plus"></i>
-                <div>还没有角色档案。配置「识图词 API」后，打开角色卡将<b>自动建档</b>；也可点击上方 <b>「从当前角色卡提取」</b> 或 <b>+</b> 手动微调。</div>
+                <div>还没有角色档案。配置「Tag生成 API」后，打开角色卡将<b>自动建档</b>；也可点击上方 <b>「从当前角色卡提取」</b> 或 <b>+</b> 手动微调。</div>
             </div>
 
             <div id="cig_char_editor" class="cig-char-editor">
@@ -301,22 +301,22 @@
             <div id="cig_gal_grid" class="cig-gallery-grid"></div>
         </div>
 
-        <!-- ==================== Tab 2: 提示词库（独立管理页，专供识图 AI） ==================== -->
+        <!-- ==================== Tab 2: 提示词库（独立管理页，专供Tag生成AI） ==================== -->
         <div class="cig-tab-panel" data-panel="library">
             <div class="cig-card cig-lib-hero">
                 <div class="cig-row cig-row-between cig-row-wrap">
                     <label class="cig-switch-label" for="cig_lib_enable_all_llm">
                         <input id="cig_lib_enable_all_llm" type="checkbox" class="cig-switch-input" checked />
                         <span class="cig-switch-track"></span>
-                        <span><b>启用提示词库发给识图 AI</b></span>
+                        <span><b>启用提示词库发给Tag生成AI</b></span>
                     </label>
                     <div class="cig-lib-stats">
                         <span class="cig-count-pill">已启用 <b id="cig_snippet_enabled_count">0</b> / 共 <b id="cig_snippet_count">0</b> 条</span>
                         <span class="cig-count-pill cig-count-pill-sub" title="所有已启用词条的预估 Token 总和（按中英混合分词估算）">已启总计 ≈ <b id="cig_snippet_enabled_tokens">0</b> tok</span>
-                        <span class="cig-count-pill" title="单次发给识图 AI 的预估 Token 上限（核心规则与词库常驻 + 按正文按需命中最多 2 组动漫 Tag 与 2 条示例，受 7800 字符预算限制）">单次发送 ≤ <b id="cig_snippet_inject_tokens">0</b> tok</span>
+                        <span class="cig-count-pill" title="单次发给Tag生成AI 的预估 Token 上限（核心规则与词库常驻 + 按正文按需命中最多 4 组动漫 Tag 与 6 条示例，受 16000 字符预算限制）">单次发送 ≤ <b id="cig_snippet_inject_tokens">0</b> tok</span>
                     </div>
                 </div>
-                <span class="cig-hint">提示词库专供识图 AI 自动参考与按需匹配（不可手动点选填入）；只需勾选下方开关控制哪些规则、官方词库或动漫角色 Tag 发给识图 AI。</span>
+                <span class="cig-hint">提示词库专供Tag生成AI 自动参考与按需匹配（不可手动点选填入）；只需勾选下方开关控制哪些规则、官方词库或动漫角色 Tag 发给Tag生成AI。</span>
             </div>
 
             <!-- 分类胶囊筛选 -->
@@ -341,7 +341,7 @@
             </div>
 
             <div class="cig-row cig-row-between cig-row-wrap">
-                <span class="cig-hint">仅显示并控制发给识图 AI 的启用状态</span>
+                <span class="cig-hint">仅显示并控制发给Tag生成AI 的启用状态</span>
                 <div class="cig-row cig-row-wrap">
                     <button id="cig_snippet_restore_moss_btn" type="button" class="menu_button cig-btn-sm" title="补全或更新内置官方 MOSS 与动漫作品/角色 Tag 词库">
                         <i class="fa-solid fa-rotate-right"></i> 补全官方与动漫词库
@@ -410,16 +410,16 @@
             </details>
         </div>
 
-        <!-- ==================== Tab 3: 识图 AI 预设（单一精修规范） ==================== -->
+        <!-- ==================== Tab 3: Tag生成AI 预设（单一精修规范） ==================== -->
         <div class="cig-tab-panel" data-panel="presets">
             <div class="cig-card">
                 <div class="cig-row cig-row-between cig-row-wrap">
-                    <span class="cig-subbox-title"><i class="fa-solid fa-scroll"></i> 识图 AI 提示词生成预设</span>
+                    <span class="cig-subbox-title"><i class="fa-solid fa-scroll"></i> Tag生成AI 提示词生成预设</span>
                     <button id="cig_preset_reset_default" type="button" class="menu_button cig-btn-sm" title="恢复内置 6 步思维链写作规范">
                         <i class="fa-solid fa-rotate-left"></i> 恢复默认规范
                     </button>
                 </div>
-                <span class="cig-hint"><i class="fa-solid fa-circle-info"></i> 预设专门用于要求<b>「识图 AI」如何分析正文并撰写生图提示词</b>（6 步思维链、同人 Danbooru Tag 规范、视角/姿势/手部/视线与场景还原），<b>不用于指定画风</b>；画风与画师标签请到独立的「画师串」页面管理。</span>
+                <span class="cig-hint"><i class="fa-solid fa-circle-info"></i> 预设专门用于要求<b>「Tag生成AI」如何分析正文并撰写生图提示词</b>（6 步思维链、同人 Danbooru Tag 规范、视角/姿势/手部/视线与场景还原），<b>不用于指定画风</b>；画风与画师标签请到独立的「画师串」页面管理。</span>
 
                 <div class="cig-row">
                     <select id="cig_preset_select" class="text_pole flex1"></select>
@@ -450,7 +450,7 @@
             </div>
 
             <label class="cig-field">
-                <span>识图 AI 提示词写作规则 (System Prompt · 6 步思维链规范)</span>
+                <span>Tag生成AI 提示词写作规则 (System Prompt · 6 步思维链规范)</span>
                 <textarea id="cig_preset_system" class="text_pole textarea_compact" rows="13"></textarea>
             </label>
 
@@ -504,7 +504,7 @@
                         <span><b>启用画师串</b></span>
                     </label>
                 </div>
-                <span class="cig-hint">画风、画师标签与渲染质感统一在此管理，与「识图 AI 预设」完全解耦；启用后会在发给生图 API 前自动前置拼接并遵守 2000 字符上限。</span>
+                <span class="cig-hint">画风、画师标签与渲染质感统一在此管理，与「Tag生成AI 预设」完全解耦；启用后会在发给生图 API 前自动前置拼接并遵守 2000 字符上限。</span>
             </div>
 
             <div class="cig-card">
@@ -550,7 +550,7 @@
         <div class="cig-tab-panel" data-panel="settings">
             <div class="cig-subtabs" role="tablist">
                 <button type="button" class="cig-subtab active" data-subtab="inject">标记与注入</button>
-                <button type="button" class="cig-subtab" data-subtab="prompt_api">识图词 API</button>
+                <button type="button" class="cig-subtab" data-subtab="prompt_api">Tag生成 API</button>
                 <button type="button" class="cig-subtab" data-subtab="image_api">生图 API</button>
                 <button type="button" class="cig-subtab" data-subtab="general">通用</button>
             </div>
@@ -561,19 +561,19 @@
                     <span id="cig_inject_status" class="cig-count-pill">主 AI 注入状态：检测中...</span>
                 </div>
                 <label class="checkbox_label" for="cig_enabled">
-                    <input id="cig_enabled" type="checkbox" />
+                    <input id="cig_enabled" type="checkbox" checked />
                     <span>启用插件自动识别与生图功能</span>
                 </label>
                 <label class="checkbox_label" for="cig_inject_prompt">
-                    <input id="cig_inject_prompt" type="checkbox" />
+                    <input id="cig_inject_prompt" type="checkbox" checked />
                     <span>向主 AI 注入提示词（要求其在合适位置输出独特生图标记）</span>
                 </label>
                 <label class="checkbox_label" for="cig_auto_detect">
-                    <input id="cig_auto_detect" type="checkbox" />
+                    <input id="cig_auto_detect" type="checkbox" checked />
                     <span>检测到标记后自动调用插件 API 生图并插入正文原位置</span>
                 </label>
                 <label class="checkbox_label" for="cig_auto_include_chars">
-                    <input id="cig_auto_include_chars" type="checkbox" />
+                    <input id="cig_auto_include_chars" type="checkbox" checked />
                     <span>自动识别并注入匹配角色的外貌 / 外观 / 衣服档案</span>
                 </label>
 
@@ -700,13 +700,13 @@
 
                 <label class="checkbox_label" for="cig_llm_use_library">
                     <input id="cig_llm_use_library" type="checkbox" checked />
-                    <span>自动引用「词库」中的官方 MOSS 提示词给识图词 API（优先复用，库无则自写）</span>
+                    <span>自动引用「词库」中的官方 MOSS 提示词给Tag生成 API（优先复用，库无则自写）</span>
                 </label>
 
                 <div class="cig-row cig-row-between cig-row-wrap">
                     <span class="cig-hint">该 API 同时用于「识别标记生成提示词」和「AI 提取角色外貌/换装」。</span>
                     <button id="cig_papi_test_btn" type="button" class="menu_button cig-btn-sm">
-                        <i class="fa-solid fa-flask"></i> 测试识图词 API
+                        <i class="fa-solid fa-flask"></i> 测试Tag生成 API
                     </button>
                 </div>
             </div>

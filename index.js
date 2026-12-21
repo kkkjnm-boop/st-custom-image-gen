@@ -24,9 +24,11 @@ import {
     extractContextAroundMarker,
     findImageMarkers,
     injectMarkerIntoChatMessages,
+    isPositionInsideXmlTag,
     normalizeInjectDepth,
     parseExternalPromptInput,
     parseSize,
+    renderInjectTemplate,
     replaceMarkerRange,
 } from './modules/parsers.js';
 import {
@@ -52,7 +54,7 @@ import {
 } from './modules/api.js';
 
 const INJECT_PROMPT_KEY = 'cig_auto_tag_inject';
-const EXT_VERSION = '1.6.4';
+const EXT_VERSION = '1.6.5';
 const FAB_ICON_SVG = `<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18.37 2.63 14 7l-1.59-1.59a2 2 0 0 0-2.82 0L8 7l9 9 1.59-1.59a2 2 0 0 0 0-2.82L17 10l4.37-4.37a2.12 2.12 0 1 0-3-3Z"/><path d="M9 8c-2 3-4 3.5-7 4l8 10c2-1 6-5 6-7"/><path d="M14.5 17.5 4.5 15"/></svg>`;
 
 let initialized = false;
@@ -148,9 +150,25 @@ function getSettings() {
     if (typeof settings.artistStringEnabled !== 'boolean') {
         settings.artistStringEnabled = false;
     }
+    if (typeof settings.enabled !== 'boolean') {
+        settings.enabled = true;
+    }
+    if (typeof settings.injectPromptToChat !== 'boolean') {
+        settings.injectPromptToChat = true;
+    }
+    if (!settings.injectTemplate || !String(settings.injectTemplate).trim()) {
+        settings.injectTemplate = DEFAULT_INJECT_TEMPLATE;
+    }
     if (prevMossVer < MOSS_LIBRARY_VERSION) {
         mergeOfficialMossSnippets(settings, { updateBuiltins: true });
         upgradeUnmodifiedDefaultPresets(settings);
+        // Upgrade unmodified legacy inject template to the clearer in-place template
+        const curTpl = String(settings.injectTemplate || '');
+        if (!curTpl.trim() || curTpl.includes('请在该段落之后单独一行插入独特标记')) {
+            settings.injectTemplate = DEFAULT_INJECT_TEMPLATE;
+        }
+        // Ensure main-AI marker injection is enabled by default on upgrade to v4
+        settings.injectPromptToChat = true;
         settings.mossLibraryVersion = MOSS_LIBRARY_VERSION;
     }
     for (const snip of settings.promptSnippets) {
@@ -463,10 +481,10 @@ function attachMediaEntry(message, imageUrl, caption) {
 function getActiveMarkerInjectionConfig() {
     const s = getSettings();
     const marker = String(s.markerToken || DEFAULT_MARKER_TOKEN).trim() || DEFAULT_MARKER_TOKEN;
-    const rawTpl = String(s.injectTemplate || '').trim();
+    const rawTpl = String(s.injectTemplate || DEFAULT_INJECT_TEMPLATE).trim();
     const depth = normalizeInjectDepth(s.injectDepth, 0);
     const active = Boolean(s.enabled && s.injectPromptToChat && rawTpl);
-    const finalText = active ? rawTpl.replace(/\[\[CIG_IMAGE\]\]/g, marker) : '';
+    const finalText = active ? renderInjectTemplate(rawTpl, marker) : '';
     return { active, marker, finalText, depth };
 }
 
@@ -824,7 +842,7 @@ function updateLibraryTokenStatsUI() {
     if (stLibBadge) {
         if (!libEnabled) {
             stLibBadge.textContent = '已关闭';
-            stLibBadge.title = '当前未向识图 AI 发送提示词库';
+            stLibBadge.title = '当前未向Tag生成AI 发送提示词库';
         } else {
             stLibBadge.textContent = `已启 ${stats.enabledCount} 条 · 单次 ≤~${formatTokenCount(stats.maxInjectTokens)} tok`;
             stLibBadge.title = `已启总计 ≈ ${formatTokenCount(stats.enabledTotalTokens)} tok（常驻核心规则/词库 ≈ ${formatTokenCount(stats.coreTokens)} tok，按需命中动漫 Tag 与示例后单次上限 ≤ ${formatTokenCount(stats.maxInjectTokens)} tok）`;
@@ -947,7 +965,7 @@ function updateCharAutoStatus(text = '') {
         return;
     }
     if (!isPromptApiConfigured(s)) {
-        el.textContent = '等待配置「设置 → 识图词 API」（填入 Key 或切换为复用酒馆主 LLM 后自动生效）';
+        el.textContent = '等待配置「设置 → Tag生成 API」（填入 Key 或切换为复用酒馆主 LLM 后自动生效）';
         return;
     }
     el.textContent = lastCharAutoStatus || '自动建档已启用：打开角色卡自动建档，遇到标记或换装自动更新';
@@ -1254,9 +1272,9 @@ function renderSnippetList() {
                     <div class="cig-snippet-header">
                         <span class="cig-snippet-title" title="${escapeHtml(item.title)}">${escapeHtml(item.title)}</span>
                         <div class="cig-row" style="gap:7px;flex-shrink:0;">
-                            <span class="cig-snippet-tok" title="该词条发给识图 AI 的预估 Token 数">~${formatTokenCount(itemTokens)} tok</span>
+                            <span class="cig-snippet-tok" title="该词条发给Tag生成AI 的预估 Token 数">~${formatTokenCount(itemTokens)} tok</span>
                             <span class="cig-snippet-badge">${escapeHtml(item.category || '自定义')}</span>
-                            <label class="cig-switch-label" title="开启后将自动提供给识图 AI 参考复用">
+                            <label class="cig-switch-label" title="开启后将自动提供给Tag生成AI 参考复用">
                                 <input type="checkbox" class="cig-switch-input" data-snip-toggle="1" ${isEnabled ? 'checked' : ''} />
                                 <span class="cig-switch-track"></span>
                             </label>
@@ -1553,7 +1571,7 @@ async function autoMaintainCharacterFromCard({ silentIfUnconfigured = true } = {
     if (!s.enabled || !s.autoMaintainCharacterProfiles) return null;
     if (!isPromptApiConfigured(s)) {
         if (!silentIfUnconfigured) {
-            notify('warning', '请先在「设置 → 识图词 API」配置好 Key 或切换为复用酒馆主 LLM');
+            notify('warning', '请先在「设置 → Tag生成 API」配置好 Key 或切换为复用酒馆主 LLM');
         }
         return null;
     }
@@ -1598,7 +1616,7 @@ async function autoMaintainCharacterFromCard({ silentIfUnconfigured = true } = {
         saveSettings();
         renderCharactersPanel();
         updateCharAutoStatus(`已于 ${formatNowShort()} 自动建档「${profile.name}」`);
-        notify('info', `识图词 API 已自动为「${profile.name}」建立外貌与穿搭档案`);
+        notify('info', `Tag生成 API 已自动为「${profile.name}」建立外貌与穿搭档案`);
         return profile;
     } catch (err) {
         console.warn('[CustomImageGen] 自动从角色卡建档失败：', err);
@@ -1823,11 +1841,12 @@ async function processMessageMarkers(messageIndex, opts = {}) {
             const savedUrl = await persistImageToServer(result.images[0], s.saveToServer);
             const cleanAlt = (target.note || finalPrompt).replace(/[\[\]\r\n]+/g, ' ').slice(0, 80);
 
-            // Re-locate target marker safely before replacing
+            // Re-locate target marker safely before replacing in-place
             const freshMarkers = findImageMarkers(message.mes, markerToken);
             if (freshMarkers.length > 0) {
                 const m = freshMarkers[0];
-                if (s.insertMode === INSERT_MODES.INLINE_HTML) {
+                const insideXml = isPositionInsideXmlTag(message.mes, m.start);
+                if (s.insertMode === INSERT_MODES.INLINE_HTML || (s.insertMode !== INSERT_MODES.MEDIA && s.insertMode !== INSERT_MODES.GALLERY_ONLY && insideXml)) {
                     message.mes = replaceMarkerRange(
                         message.mes,
                         m.start,
@@ -1843,6 +1862,11 @@ async function processMessageMarkers(messageIndex, opts = {}) {
                     // default: inline_markdown right where the marker stood!
                     message.mes = replaceMarkerRange(message.mes, m.start, m.end, `\n\n![${cleanAlt}](${savedUrl})\n\n`);
                 }
+
+                // Keep active swipe in sync so SillyTavern never reverts or loses in-place replacement on rerender
+                if (Array.isArray(message.swipes) && typeof message.swipe_id === 'number' && message.swipe_id >= 0 && message.swipe_id < message.swipes.length) {
+                    message.swipes[message.swipe_id] = message.mes;
+                }
             }
 
             pushHistory({
@@ -1855,11 +1879,7 @@ async function processMessageMarkers(messageIndex, opts = {}) {
                 characters: matchedChars.map(c => c.name),
             });
 
-            if (s.insertMode === INSERT_MODES.MEDIA) {
-                ctx.updateMessageBlock?.(messageIndex, message, { rerenderMessage: true });
-            } else {
-                ctx.updateMessageBlock?.(messageIndex, message);
-            }
+            ctx.updateMessageBlock?.(messageIndex, message, { rerenderMessage: true });
             await ctx.saveChat?.();
 
             generatedCount++;
@@ -2843,7 +2863,7 @@ function bindPanelEvents() {
         renderPresetPanel();
     });
     document.getElementById('cig_preset_reset_default')?.addEventListener('click', async () => {
-        if (!(await askConfirm('恢复默认预设规范', '将当前预设恢复为内置的 6 步思维链识图 AI 写作规范，确定继续吗？'))) return;
+        if (!(await askConfirm('恢复默认预设规范', '将当前预设恢复为内置的 6 步思维链Tag生成AI 写作规范，确定继续吗？'))) return;
         const cur = getActivePreset();
         const def = DEFAULT_PROMPT_PRESETS[0];
         cur.name = def.name;
@@ -2856,7 +2876,7 @@ function bindPanelEvents() {
         cur.systemPrompt = def.systemPrompt;
         saveSettings();
         renderPresetPanel();
-        notify('success', '已恢复内置 6 步思维链识图 AI 写作规范');
+        notify('success', '已恢复内置 6 步思维链Tag生成AI 写作规范');
     });
     document.getElementById('cig_preset_add').addEventListener('click', async () => {
         const name = await askInput('新建预设', '请输入预设名称：', '新提示词预设');

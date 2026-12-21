@@ -6,7 +6,7 @@ export const EXTENSION_FOLDER = 'third-party/st-custom-image-gen';
 export const LATENT_NOVELAI_BASE_URL = 'https://latent.moe/api/novelai';
 export const LATENT_NOVELAI_ENDPOINT = 'https://latent.moe/api/novelai/ai/generate-image';
 export const LATENT_MAX_PROMPT_CHARS = 2000;
-export const MOSS_LIBRARY_VERSION = 3;
+export const MOSS_LIBRARY_VERSION = 4;
 export const LATENT_RESOLUTIONS = Object.freeze({
     square: Object.freeze({ width: 1024, height: 1024, label: '1:1 (1024×1024)' }),
     portrait: Object.freeze({ width: 928, height: 1536, label: '竖图 (928×1536)' }),
@@ -33,12 +33,12 @@ export const DEFAULT_MARKER_TOKEN = '[[CIG_IMAGE]]';
 
 export const DEFAULT_INJECT_TEMPLATE = [
     '【配图标记指令】',
-    '当正文中出现画面感强、适合配图的关键场景、动作或氛围转折时，请在该段落之后单独一行插入独特标记 [[CIG_IMAGE]]（可在冒号后附简短中文焦点提示，例如 [[CIG_IMAGE: 雨夜便利店门口回头看]]）。',
-    '要求：',
-    '1. 标记必须原样输出，不要加代码块、引号或额外解释。',
-    '2. 若当前预设使用正文标签（如 <ta_zh> 等），请直接插入正文段落之间（正文标签内部），不要放在思考规划、状态栏、JSON 或变量更新块内。',
-    '3. 每条回复最多插入 1~2 处最值得画的画面；纯对话或过渡内容不必强行插入。',
-    '4. 不要自己撰写英文生图提示词，只需在正文合适位置留下标记。',
+    '当正文中出现画面感强、适合配图的关键场景、动作或氛围转折时，请紧跟在该描写段落的正下方单独一行原地插入生图标记 [[CIG_IMAGE]]（可在冒号后附简短中文画面焦点，例如 [[CIG_IMAGE: 雨夜便利店门口回头看]]）。',
+    '严格要求：',
+    '1. 标记格式必须严格保持 [[CIG_IMAGE]] 或 [[CIG_IMAGE: 焦点提示]]，原样输出，严禁加代码块、反引号、引号或改写符号。',
+    '2. 必须穿插在正文对应段落正下方原地插入（若当前预设使用正文标签如 <ta_zh>，请直接插在 <ta_zh> 内部对应段落下方），严禁把标记堆在整条回复末尾，也不要放在思考块、状态栏、JSON 或变量块内。',
+    '3. 每条回复插入 1~2 处最值得画的画面；纯对话或过渡内容不必强行插入。',
+    '4. 不要自己撰写英文生图提示词，只需在正文对应位置留下标记。',
 ].join('\n');
 
 export const DEFAULT_PROMPT_API = Object.freeze({
@@ -98,7 +98,7 @@ export const DEFAULT_ARTIST_STRINGS = [
 export const DEFAULT_PROMPT_PRESETS = [
     {
         id: 'preset_latent_moss',
-        name: '识图 AI 提示词生成规范（思维链）',
+        name: 'Tag生成AI 提示词生成规范（思维链）',
         category: '思维链规范',
         prefix: '',
         suffix: '',
