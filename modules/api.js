@@ -652,6 +652,147 @@ export function resolveChatCompletionsUrl(rawUrl) {
 }
 
 /**
+ * Resolve OpenAI-compatible /models URL from a base URL or full /chat/completions endpoint.
+ * @param {string} rawUrl
+ * @returns {string}
+ */
+export function resolveModelsUrl(rawUrl) {
+    const trimmed = String(rawUrl || '').trim().replace(/\/+$/, '');
+    if (!trimmed) {
+        throw new Error('请先填写识图词 API 地址');
+    }
+    if (/\/models$/i.test(trimmed)) return trimmed;
+    if (/\/chat\/completions$/i.test(trimmed)) {
+        return trimmed.replace(/\/chat\/completions$/i, '/models');
+    }
+    if (/\/completions$/i.test(trimmed)) {
+        return trimmed.replace(/\/completions$/i, '/models');
+    }
+    if (/\/v1$/i.test(trimmed) || /\/v1beta\/openai$/i.test(trimmed)) {
+        return `${trimmed}/models`;
+    }
+    return `${trimmed}/v1/models`;
+}
+
+/**
+ * Extract model IDs from OpenAI ({ data: [...] }), Gemini/Ollama ({ models: [...] }), or bare array responses.
+ * @param {any} payload
+ * @returns {string[]}
+ */
+function parseModelListPayload(payload) {
+    const list = Array.isArray(payload)
+        ? payload
+        : (Array.isArray(payload?.data)
+            ? payload.data
+            : (Array.isArray(payload?.models) ? payload.models : []));
+    const ids = [];
+    for (const item of list) {
+        if (typeof item === 'string' && item.trim()) {
+            ids.push(item.trim());
+        } else if (item && typeof item === 'object') {
+            const id = String(item.id || item.name || item.model || '').trim();
+            if (id) ids.push(id);
+        }
+    }
+    return [...new Set(ids)].sort((a, b) => a.localeCompare(b));
+}
+
+/**
+ * Fetch available model list from the standalone Prompt AI endpoint.
+ * Supports automatic /models path fallback and SillyTavern /proxy/ CORS fallback.
+ * @param {object} promptApi
+ * @returns {Promise<{ models: string[], usedProxy: boolean, url: string }>}
+ */
+export async function fetchPromptModels(promptApi) {
+    const trimmed = String(promptApi?.baseUrl || '').trim().replace(/\/+$/, '');
+    if (!trimmed) {
+        throw new Error('请先填写识图词 API 地址');
+    }
+    const primaryUrl = resolveModelsUrl(trimmed);
+    const candidateUrls = [primaryUrl];
+    const directFallback = `${trimmed}/models`;
+    if (!candidateUrls.includes(directFallback) && !/\/chat\/completions$/i.test(trimmed)) {
+        candidateUrls.push(directFallback);
+    }
+
+    const customHeaders = parseOptionalJsonObject(promptApi?.headersJson || '{}', '提示词 API Headers JSON');
+    /** @type {Record<string, string>} */
+    const baseHeaders = {
+        Accept: 'application/json',
+        ...Object.fromEntries(Object.entries(customHeaders).map(([k, v]) => [k, String(v)])),
+    };
+    const apiKey = String(promptApi?.apiKey || '').trim();
+    if (apiKey && !Object.keys(baseHeaders).some(k => k.toLowerCase() === 'authorization')) {
+        baseHeaders.Authorization = `Bearer ${apiKey}`;
+    }
+
+    const ctx = getCtx();
+    const canProxy = Boolean(ctx?.getRequestHeaders);
+    const timeoutMs = Math.max(10, Math.min(60, Number(promptApi?.timeoutSec) || 30)) * 1000;
+
+    async function tryFetch(targetUrl, useProxy) {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(new Error('获取模型列表超时')), timeoutMs);
+        try {
+            const headers = { ...baseHeaders };
+            let fetchUrl = targetUrl;
+            if (useProxy) {
+                Object.assign(headers, ctx?.getRequestHeaders?.() || {});
+                fetchUrl = `/proxy/${targetUrl}`;
+            }
+            const res = await fetch(fetchUrl, {
+                method: 'GET',
+                headers,
+                signal: controller.signal,
+            });
+            const data = await res.json().catch(() => null);
+            return { ok: res.ok, status: res.status, data, usedProxy: useProxy, url: targetUrl };
+        } finally {
+            clearTimeout(timer);
+        }
+    }
+
+    let lastError = null;
+    for (const targetUrl of candidateUrls) {
+        const wantProxy = Boolean(promptApi?.useCorsProxy);
+        let attempt = null;
+        try {
+            attempt = await tryFetch(targetUrl, wantProxy);
+        } catch (err) {
+            // Auto-retry via SillyTavern /proxy/ if direct fetch was blocked by browser CORS
+            if (!wantProxy && canProxy && /failed to fetch|networkerror|load failed/i.test(String(err?.message || ''))) {
+                try {
+                    attempt = await tryFetch(targetUrl, true);
+                } catch (proxyErr) {
+                    lastError = proxyErr;
+                    continue;
+                }
+            } else {
+                lastError = err;
+                continue;
+            }
+        }
+
+        if (attempt.ok) {
+            const models = parseModelListPayload(attempt.data);
+            if (models.length > 0) {
+                return { models, usedProxy: attempt.usedProxy, url: attempt.url };
+            }
+            lastError = new Error(`接口返回成功但未包含模型列表 (${attempt.url})`);
+            continue;
+        }
+
+        const msg = attempt.data?.error?.message || attempt.data?.message || attempt.data?.detail || `HTTP ${attempt.status}`;
+        if (attempt.status === 401 || attempt.status === 403) {
+            throw new Error(`鉴权失败 (${attempt.status})：请检查识图词 API Key（${msg}）`);
+        }
+        lastError = new Error(`HTTP ${attempt.status}: ${msg}`);
+    }
+
+    throw lastError || new Error('无法获取模型列表，请检查 API 地址、Key 或勾选 CORS 代理');
+}
+
+/**
  * Build chat completion HTTP request object (exported for unit testing).
  * @param {object} params
  * @returns {{ url: string, headers: Record<string, string>, body: object }}

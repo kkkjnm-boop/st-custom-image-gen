@@ -730,6 +730,314 @@
     min-width: 0;
 }
 
+/* ==================== v1.6.0 UI Redesign & Polish ==================== */
+.cig-window {
+    --cig-accent: var(--SmartThemeQuoteColor, #5b8def);
+    --cig-accent-soft: rgba(91, 141, 239, 0.18);
+    --cig-accent-border: rgba(110, 168, 254, 0.42);
+    --cig-surface: rgba(255, 255, 255, 0.045);
+    --cig-surface-hover: rgba(255, 255, 255, 0.08);
+    border-radius: 16px;
+    box-shadow: 0 26px 64px rgba(0, 0, 0, 0.62), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+.cig-win-header {
+    padding: 11px 15px;
+    background: linear-gradient(180deg, rgba(255, 255, 255, 0.06), rgba(0, 0, 0, 0.18));
+}
+
+.cig-logo-dot {
+    width: 26px;
+    height: 26px;
+    border-radius: 8px;
+    background: linear-gradient(135deg, #5b8def, #3b6fd8);
+    box-shadow: 0 3px 10px rgba(59, 111, 216, 0.42);
+}
+
+.cig-ver-pill {
+    font-size: 0.72em;
+    font-weight: 600;
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.09);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    opacity: 0.85;
+}
+
+.cig-window .cig-tabs {
+    padding: 8px 14px;
+    gap: 6px;
+    background: rgba(0, 0, 0, 0.18);
+}
+
+.cig-window .cig-tab {
+    padding: 7px 6px;
+    border-radius: 10px;
+    font-size: 0.82em;
+    font-weight: 500;
+    border-color: rgba(255, 255, 255, 0.08);
+    background: rgba(255, 255, 255, 0.03);
+}
+
+.cig-window .cig-tab.active {
+    background: linear-gradient(135deg, var(--cig-accent), #3b6fd8);
+    box-shadow: 0 4px 12px rgba(59, 111, 216, 0.35);
+}
+
+.cig-window .cig-win-body {
+    padding: 13px 15px 16px;
+}
+
+.cig-window .cig-flow-banner {
+    background: linear-gradient(135deg, rgba(91, 141, 239, 0.16), rgba(91, 141, 239, 0.05));
+    border: 1px solid var(--cig-accent-border);
+    border-radius: 11px;
+    padding: 9px 11px;
+}
+
+.cig-window .cig-card {
+    border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.12));
+    border-radius: 12px;
+    padding: 11px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+    background: var(--cig-surface);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+}
+
+.cig-window .cig-card.cig-compact-box {
+    padding: 9px 11px;
+    gap: 7px;
+}
+
+.cig-window .cig-lib-hero {
+    background: linear-gradient(135deg, rgba(91, 141, 239, 0.14), rgba(0, 0, 0, 0.14));
+    border-color: var(--cig-accent-border);
+}
+
+.cig-window .cig-inline-bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    padding-top: 4px;
+    border-top: 1px dashed rgba(255, 255, 255, 0.1);
+}
+
+.cig-window .cig-count-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 9px;
+    border-radius: 999px;
+    font-size: 0.76em;
+    font-weight: 500;
+    background: var(--cig-accent-soft);
+    border: 1px solid var(--cig-accent-border);
+    white-space: nowrap;
+}
+
+.cig-window .cig-btn-accent {
+    background: rgba(91, 141, 239, 0.24) !important;
+    border-color: var(--cig-accent-border) !important;
+    color: inherit !important;
+    font-weight: 600;
+}
+
+.cig-window .cig-btn-accent:hover {
+    background: rgba(91, 141, 239, 0.38) !important;
+}
+
+/* Modern iOS-style Toggle Switch */
+.cig-window .cig-switch-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    cursor: pointer;
+    user-select: none;
+    font-size: 0.85em;
+    margin: 0;
+}
+
+.cig-window .cig-switch-input {
+    position: absolute;
+    opacity: 0;
+    width: 1px;
+    height: 1px;
+    pointer-events: none;
+}
+
+.cig-window .cig-switch-track {
+    position: relative;
+    width: 34px;
+    height: 19px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.18);
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    transition: background 0.18s ease, border-color 0.18s ease;
+    flex-shrink: 0;
+}
+
+.cig-window .cig-switch-track::after {
+    content: '';
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 13px;
+    height: 13px;
+    border-radius: 50%;
+    background: #fff;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+    transition: transform 0.18s ease;
+}
+
+.cig-window .cig-switch-input:checked + .cig-switch-track {
+    background: var(--cig-accent);
+    border-color: transparent;
+}
+
+.cig-window .cig-switch-input:checked + .cig-switch-track::after {
+    transform: translateX(15px);
+}
+
+/* Category Pill Bar */
+.cig-window .cig-pill-bar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.cig-window .cig-pill {
+    appearance: none;
+    border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.14));
+    background: rgba(255, 255, 255, 0.04);
+    color: inherit;
+    border-radius: 999px;
+    padding: 4px 11px;
+    font-size: 0.78em;
+    cursor: pointer;
+    transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+    white-space: nowrap;
+}
+
+.cig-window .cig-pill:hover {
+    background: rgba(255, 255, 255, 0.1);
+    border-color: var(--cig-accent-border);
+}
+
+.cig-window .cig-pill.active {
+    background: var(--cig-accent);
+    border-color: transparent;
+    color: #fff;
+    font-weight: 600;
+}
+
+/* Presets 2-column segmented subtabs */
+.cig-subtabs.cig-subtabs-2 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.cig-preset-subtab {
+    appearance: none;
+    border: none;
+    background: transparent;
+    color: var(--SmartThemeBodyColor, #ddd);
+    opacity: 0.78;
+    border-radius: 7px;
+    padding: 7px 8px;
+    font-size: 0.84em;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    transition: background 0.15s ease, opacity 0.15s ease;
+}
+
+.cig-preset-subtab:hover {
+    opacity: 1;
+    background: rgba(255, 255, 255, 0.07);
+}
+
+.cig-preset-subtab.active {
+    opacity: 1;
+    background: rgba(255, 255, 255, 0.16);
+    font-weight: 600;
+    color: #fff;
+}
+
+.cig-preset-subpanel {
+    display: none;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.cig-preset-subpanel.active {
+    display: flex;
+}
+
+/* Refined Library Snippet Cards (AI-only toggle cards) */
+.cig-window .cig-snippet-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    max-height: 360px;
+    overflow-y: auto;
+    padding-right: 3px;
+}
+
+.cig-window .cig-snippet-card {
+    border-radius: 11px;
+    padding: 9px 11px;
+    background: var(--cig-surface);
+    border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.11));
+    transition: border-color 0.15s ease, opacity 0.15s ease, background 0.15s ease;
+}
+
+.cig-window .cig-snippet-card:hover {
+    border-color: var(--cig-accent-border);
+    background: var(--cig-surface-hover);
+}
+
+.cig-window .cig-snippet-card.is-disabled {
+    opacity: 0.5;
+    border-style: dashed;
+}
+
+/* Collapsible Import Drawer */
+.cig-window .cig-drawer {
+    border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.13));
+    border-radius: 12px;
+    background: rgba(0, 0, 0, 0.14);
+    overflow: hidden;
+}
+
+.cig-window .cig-drawer-summary {
+    padding: 9px 12px;
+    cursor: pointer;
+    font-size: 0.84em;
+    font-weight: 600;
+    list-style: none;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    user-select: none;
+    background: rgba(255, 255, 255, 0.03);
+}
+
+.cig-window .cig-drawer-summary:hover {
+    background: rgba(255, 255, 255, 0.07);
+}
+
+.cig-window .cig-drawer-body {
+    padding: 10px 12px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+    border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
 /* Mobile & narrow screens */
 @media (max-width: 680px) {
     .cig-window {
