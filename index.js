@@ -40,6 +40,8 @@ import {
 } from './modules/api.js';
 
 const INJECT_PROMPT_KEY = 'cig_auto_tag_inject';
+const EXT_VERSION = '1.2.2';
+const FAB_ICON_SVG = `<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18.37 2.63 14 7l-1.59-1.59a2 2 0 0 0-2.82 0L8 7l9 9 1.59-1.59a2 2 0 0 0 0-2.82L17 10l4.37-4.37a2.12 2.12 0 1 0-3-3Z"/><path d="M9 8c-2 3-4 3.5-7 4l8 10c2-1 6-5 6-7"/><path d="M14.5 17.5 4.5 15"/></svg>`;
 
 let initialized = false;
 let lastParsedImport = null;
@@ -73,7 +75,7 @@ function getSettings() {
     }
     const settings = ctx.extensionSettings[MODULE_NAME];
     for (const [key, value] of Object.entries(DEFAULT_SETTINGS)) {
-        if (!Object.hasOwn(settings, key)) {
+        if (!Object.prototype.hasOwnProperty.call(settings, key)) {
             settings[key] = cloneData(value);
         }
     }
@@ -81,7 +83,7 @@ function getSettings() {
         settings.promptApi = cloneData(DEFAULT_PROMPT_API);
     } else {
         for (const [k, v] of Object.entries(DEFAULT_PROMPT_API)) {
-            if (!Object.hasOwn(settings.promptApi, k)) {
+            if (!Object.prototype.hasOwnProperty.call(settings.promptApi, k)) {
                 settings.promptApi[k] = cloneData(v);
             }
         }
@@ -310,7 +312,7 @@ function syncPromptInjection() {
 async function loadPanelHtml() {
     // Prefer direct relative fetch so it works regardless of install folder name and avoids DOMPurify/Handlebars stripping
     const directCandidates = [
-        new URL('./panel.html?v=1.2.1', import.meta.url).href,
+        new URL(`./panel.html?v=${EXT_VERSION}`, import.meta.url).href,
         new URL('./panel.html', import.meta.url).href,
     ];
     for (const url of directCandidates) {
@@ -351,14 +353,15 @@ function ensureStylesLoaded() {
         const link = document.createElement('link');
         link.id = 'cig_force_style';
         link.rel = 'stylesheet';
-        link.href = new URL('./style.css?v=1.2.1', import.meta.url).href;
+        link.href = new URL(`./style.css?v=${EXT_VERSION}`, import.meta.url).href;
         document.head?.appendChild(link);
     }
 }
 
 function clampPosition(left, top, width, height, pad = 6) {
-    const vw = window.innerWidth || document.documentElement?.clientWidth || 1280;
-    const vh = window.innerHeight || document.documentElement?.clientHeight || 720;
+    const vv = window.visualViewport;
+    const vw = vv?.width || window.innerWidth || document.documentElement?.clientWidth || 1280;
+    const vh = vv?.height || window.innerHeight || document.documentElement?.clientHeight || 720;
     const maxLeft = Math.max(pad, vw - width - pad);
     const maxTop = Math.max(pad, vh - height - pad);
     return {
@@ -384,16 +387,16 @@ function syncFloatingBall() {
 
     const pos = s.floatingBallPos;
     if (pos && Number.isFinite(Number(pos.left)) && Number.isFinite(Number(pos.top))) {
-        const { left, top } = clampPosition(Number(pos.left), Number(pos.top), 50, 50, 8);
+        const { left, top } = clampPosition(Number(pos.left), Number(pos.top), 48, 48, 8);
         fab.style.left = `${left}px`;
         fab.style.top = `${top}px`;
         fab.style.right = 'auto';
         fab.style.bottom = 'auto';
     } else {
-        fab.style.left = '';
-        fab.style.top = '';
-        fab.style.right = '22px';
-        fab.style.bottom = '92px';
+        fab.style.left = 'auto';
+        fab.style.bottom = 'auto';
+        fab.style.right = '12px';
+        fab.style.top = '44%';
     }
 
     updateFloatingIndicators();
@@ -405,7 +408,11 @@ function updateFloatingIndicators(statusText = '') {
     const pill = document.getElementById('cig_win_status_pill');
 
     if (icon) {
-        icon.className = isGenerating ? 'fa-solid fa-spinner fa-spin' : 'fa-solid fa-paintbrush';
+        if (isGenerating) {
+            icon.innerHTML = '<i class="fa-solid fa-spinner fa-spin" style="font-size:18px;color:#fff;"></i>';
+        } else {
+            icon.innerHTML = FAB_ICON_SVG;
+        }
     }
     if (badge) {
         if (isGenerating) {
@@ -2458,7 +2465,17 @@ async function init() {
         }
 
         initialized = true;
-        console.log('[CustomImageGen] v1.2.1 悬浮窗单入口版加载完成');
+        console.log(`[CustomImageGen] v${EXT_VERSION} 悬浮窗单入口版加载完成`);
+        try {
+            const s = getSettings();
+            if (s.lastLoadedVersion !== EXT_VERSION) {
+                s.lastLoadedVersion = EXT_VERSION;
+                saveSettings();
+                notify('info', `已加载 v${EXT_VERSION}，点击右侧蓝色画笔悬浮球打开`);
+            }
+        } catch {
+            // ignore toast/settings error
+        }
     } catch (err) {
         console.error('[CustomImageGen] 初始化失败：', err);
         notify('error', `生图助手初始化失败：${err.message}`);

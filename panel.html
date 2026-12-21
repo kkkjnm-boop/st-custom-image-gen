@@ -1,7 +1,13 @@
 <!-- 唯一入口：可拖拽悬浮球图标 -->
-<button id="cig_fab" type="button" class="cig-fab" style="position:fixed;right:22px;bottom:92px;z-index:9000;width:50px;height:50px;border-radius:50%;display:flex;align-items:center;justify-content:center;background:rgba(42,68,118,0.95);color:#ffffff;border:1px solid rgba(255,255,255,0.35);box-shadow:0 8px 24px rgba(0,0,0,0.45);cursor:grab;padding:0;" title="自定义生图助手（点击打开悬浮窗，按住拖动位置）" aria-label="打开自定义生图助手悬浮窗">
-    <i id="cig_fab_icon" class="fa-solid fa-paintbrush" style="font-size:18px;line-height:1;pointer-events:none;"></i>
-    <span id="cig_fab_badge" class="cig-fab-badge hidden" style="position:absolute;top:-3px;right:-3px;"></span>
+<button id="cig_fab" type="button" class="cig-fab" style="position:fixed;right:12px;top:44%;z-index:9000;width:48px;height:48px;border-radius:50%;display:flex;align-items:center;justify-content:center;background:linear-gradient(135deg,#3b6fd8,#254a96);color:#ffffff;border:2px solid rgba(255,255,255,0.65);box-shadow:0 6px 20px rgba(0,0,0,0.48);cursor:grab;padding:0;touch-action:none;" title="自定义生图助手（点击打开悬浮窗，按住拖动位置）" aria-label="打开自定义生图助手悬浮窗">
+    <span id="cig_fab_icon" style="display:inline-flex;align-items:center;justify-content:center;pointer-events:none;line-height:1;">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M18.37 2.63 14 7l-1.59-1.59a2 2 0 0 0-2.82 0L8 7l9 9 1.59-1.59a2 2 0 0 0 0-2.82L17 10l4.37-4.37a2.12 2.12 0 1 0-3-3Z"/>
+            <path d="M9 8c-2 3-4 3.5-7 4l8 10c2-1 6-5 6-7"/>
+            <path d="M14.5 17.5 4.5 15"/>
+        </svg>
+    </span>
+    <span id="cig_fab_badge" class="cig-fab-badge hidden" style="position:absolute;top:-4px;right:-4px;"></span>
 </button>
 
 <!-- 统一可拖拽 / 可缩放主悬浮窗 -->
@@ -10,6 +16,7 @@
         <div class="cig-win-title">
             <span class="cig-logo-dot"><i class="fa-solid fa-paintbrush"></i></span>
             <span>生图助手</span>
+            <span class="cig-hint" style="font-weight:400;opacity:0.65;">v1.2.2</span>
             <span id="cig_win_status_pill" class="cig-status-pill hidden"></span>
         </div>
         <div class="cig-win-controls">
