@@ -7,10 +7,10 @@
 export const NSFW_TAG_SNIPPETS = [
     {
         id: 'snip_nsfw_rule_context_gate',
-        title: 'NSFW · 场景触发边界与精准描写规则',
+        title: 'NSFW · 优先抓取与直白精准描写规则',
         category: 'NSFW·词库',
-        tags: ['NSFW', '规则', '边界', '精准描写', 'CFG=1'],
-        prompt: 'NSFW Context Gate & Precision Rule: Apply NSFW/explicit tags ONLY when the current story prose or marker focus explicitly depicts adult, intimate, sensual, or undressed scenes — NEVER force nudity or sexual acts into normal SFW scenes. When adult/intimate content IS depicted in the prose, render it directly and accurately using standard Danbooru tags + concrete physical/anatomical descriptions (skin contact, gravity, pressure indentation, fabric displacement, lighting on skin/sweat). Because CFG=1 ignores negative prompts, describe the exact visible state positively (e.g. "completely nude", "panties pulled aside", "clothes lifted above breasts") rather than using negative phrasing.',
+        tags: ['NSFW', '规则', '优先抓取', '精准描写', 'CFG=1'],
+        prompt: 'NSFW Priority & Fidelity Rule: Prioritize capturing the strongest adult, intimate, erotic, undressing, or sensual tension moment in the current prose/marker focus rather than mundane transitions. When adult/intimate content is present, prepend accurate rating tags (nsfw, explicit, uncensored / nsfw, questionable) and render anatomy, clothing displacement, physical contact, bodily reactions, and fluids directly using standard Danbooru tags + concrete sensory details — NEVER soften, bowdlerize, or downgrade an intimate scene into SFW. Because CFG=1 ignores negative prompts, always state the exact visible state positively (e.g. "completely nude", "panties pulled aside", "shirt lifted above bare breasts").',
         negativePrompt: '',
         createdAt: 0,
         source: 'builtin',
