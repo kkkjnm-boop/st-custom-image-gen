@@ -16,7 +16,7 @@
         <div class="cig-win-title">
             <span class="cig-logo-dot"><i class="fa-solid fa-paintbrush"></i></span>
             <span>生图助手</span>
-            <span class="cig-ver-pill">v1.7.4</span>
+            <span class="cig-ver-pill">v1.7.5</span>
             <span id="cig_win_status_pill" class="cig-status-pill hidden"></span>
         </div>
         <div class="cig-win-controls">
@@ -220,10 +220,12 @@
             </div>
 
             <div class="cig-row cig-row-between cig-row-wrap">
-                <span class="cig-hint">仅显示并控制发给Tag生成AI 的启用状态</span>
+                <button id="cig_snippet_add_btn" type="button" class="menu_button cig-btn-sm cig-btn-primary" title="新建一条自定义提示词库条目">
+                    <i class="fa-solid fa-plus"></i> 新建词条
+                </button>
                 <div class="cig-row cig-row-wrap">
-                    <button id="cig_snippet_restore_moss_btn" type="button" class="menu_button cig-btn-sm" title="补全或更新内置官方 MOSS 与动漫作品/角色 Tag 词库">
-                        <i class="fa-solid fa-rotate-right"></i> 补全官方与动漫词库
+                    <button id="cig_snippet_restore_moss_btn" type="button" class="menu_button cig-btn-sm" title="补全或更新内置官方 MOSS、NSFW 与动漫作品/角色 Tag 词库">
+                        <i class="fa-solid fa-rotate-right"></i> 补全内置词库
                     </button>
                     <button id="cig_snippet_export_btn" type="button" class="menu_button cig-btn-sm">
                         <i class="fa-solid fa-download"></i> 导出
@@ -758,6 +760,66 @@
                     <div class="cig-hint">
                         导出备份时会自动清空 API Key 与图片历史以保护隐私。斜杠命令：<code>/cimg open</code>。
                     </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- 提示词库词条编辑器弹窗 -->
+    <div id="cig_snippet_editor_modal" class="cig-modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="编辑提示词库条目">
+        <div class="cig-modal-card">
+            <div class="cig-modal-header">
+                <span id="cig_snip_ed_heading"><i class="fa-solid fa-pen-to-square"></i> 编辑词条</span>
+                <button id="cig_snip_ed_close" type="button" class="cig-win-btn" title="关闭">
+                    <i class="fa-solid fa-xmark"></i>
+                </button>
+            </div>
+            <div class="cig-modal-body">
+                <input id="cig_snip_ed_id" type="hidden" value="" />
+                <label class="cig-field">
+                    <span>词条标题</span>
+                    <input id="cig_snip_ed_title" type="text" class="text_pole" placeholder="例如：自定义 · 镜头光影词库 或 作品名 · 角色Tag" />
+                </label>
+                <div class="cig-grid-2">
+                    <label class="cig-field">
+                        <span>所属分类（可下拉选择或直接输入自定义）</span>
+                        <input id="cig_snip_ed_cat" type="text" class="text_pole" list="cig_snip_cat_datalist" placeholder="自定义" />
+                        <datalist id="cig_snip_cat_datalist">
+                            <option value="自定义"></option>
+                            <option value="NSFW·词库"></option>
+                            <option value="官方MOSS·规则"></option>
+                            <option value="官方MOSS·词库"></option>
+                            <option value="官方MOSS·示例"></option>
+                            <option value="动漫作品·角色Tag"></option>
+                        </datalist>
+                    </label>
+                    <label class="cig-field">
+                        <span>检索标签（逗号分隔，可选）</span>
+                        <input id="cig_snip_ed_tags" type="text" class="text_pole" placeholder="NSFW, 姿势, 视角" />
+                    </label>
+                </div>
+                <div class="cig-row cig-row-between cig-row-wrap">
+                    <label class="cig-switch-label" for="cig_snip_ed_enabled">
+                        <input id="cig_snip_ed_enabled" type="checkbox" class="cig-switch-input" checked />
+                        <span class="cig-switch-track"></span>
+                        <span>启用该词条（发给 Tag生成AI）</span>
+                    </label>
+                    <span id="cig_snip_ed_stats" class="cig-snippet-tok">0 字 · ~0 tok</span>
+                </div>
+                <label class="cig-field">
+                    <span>提示词内容（支持英文 Tag / 自然语言 / 规则说明）</span>
+                    <textarea id="cig_snip_ed_prompt" class="text_pole cig-mono" rows="8" placeholder="输入发给 Tag生成AI 参考复用的提示词、Tag 表或规则..."></textarea>
+                </label>
+            </div>
+            <div class="cig-modal-footer">
+                <button id="cig_snip_ed_reset" type="button" class="menu_button cig-btn-sm hidden" title="将该内置词条恢复为插件默认内容">
+                    <i class="fa-solid fa-rotate-left"></i> 恢复内置默认
+                </button>
+                <div class="cig-row" style="gap:8px;margin-left:auto;">
+                    <button id="cig_snip_ed_cancel" type="button" class="menu_button cig-btn-sm">取消</button>
+                    <button id="cig_snip_ed_save" type="button" class="menu_button cig-btn-sm cig-btn-primary">
+                        <i class="fa-solid fa-floppy-disk"></i> 保存词条
+                    </button>
                 </div>
             </div>
         </div>

@@ -44,7 +44,7 @@ import {
 } from './modules/api.js';
 
 const INJECT_PROMPT_KEY = 'cig_auto_tag_inject';
-const EXT_VERSION = '1.7.4';
+const EXT_VERSION = '1.7.5';
 const FAB_ICON_SVG = `<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18.37 2.63 14 7l-1.59-1.59a2 2 0 0 0-2.82 0L8 7l9 9 1.59-1.59a2 2 0 0 0 0-2.82L17 10l4.37-4.37a2.12 2.12 0 1 0-3-3Z"/><path d="M9 8c-2 3-4 3.5-7 4l8 10c2-1 6-5 6-7"/><path d="M14.5 17.5 4.5 15"/></svg>`;
 
 let initialized = false;
@@ -193,7 +193,7 @@ function mergeOfficialMossSnippets(settings, { updateBuiltins = false } = {}) {
                 toPrepend.push(copy);
             }
             added++;
-        } else if (updateBuiltins && existing.source === 'builtin') {
+        } else if (updateBuiltins && existing.source === 'builtin' && !existing.customized) {
             const keepEnabled = typeof existing.enabled === 'boolean' ? existing.enabled : true;
             existing.title = def.title;
             existing.category = def.category;
@@ -346,26 +346,169 @@ async function openImageLightbox(url, caption = '') {
         overlay.id = 'cig_lightbox';
         overlay.className = 'cig-lightbox hidden';
         overlay.innerHTML = `
-            <button id="cig_lightbox_close" type="button" class="cig-lightbox-close" title="关闭 (ESC)">
-                <i class="fa-solid fa-xmark"></i>
-            </button>
-            <img id="cig_lightbox_img" class="cig-lightbox-img" alt="" />
+            <div class="cig-lightbox-toolbar" id="cig_lightbox_toolbar">
+                <button id="cig_lb_zoom_out" type="button" class="cig-lb-btn" title="缩小 (-)">
+                    <i class="fa-solid fa-magnifying-glass-minus"></i>
+                </button>
+                <button id="cig_lb_zoom_reset" type="button" class="cig-lb-btn cig-lb-pct" title="重置适应窗口">100%</button>
+                <button id="cig_lb_zoom_in" type="button" class="cig-lb-btn" title="放大 (+)">
+                    <i class="fa-solid fa-magnifying-glass-plus"></i>
+                </button>
+                <button id="cig_lb_zoom_fit" type="button" class="cig-lb-btn" title="200% / 适应窗口切换">2x</button>
+                <a id="cig_lb_open_raw" class="cig-lb-btn" target="_blank" rel="noopener noreferrer" title="新标签打开原图">
+                    <i class="fa-solid fa-arrow-up-right-from-square"></i>
+                </a>
+                <button id="cig_lightbox_close" type="button" class="cig-lb-btn cig-lb-close-btn" title="关闭 (ESC)">
+                    <i class="fa-solid fa-xmark"></i>
+                </button>
+            </div>
+            <div id="cig_lightbox_stage" class="cig-lightbox-stage">
+                <img id="cig_lightbox_img" class="cig-lightbox-img" alt="" draggable="false" />
+            </div>
             <div id="cig_lightbox_cap" class="cig-lightbox-cap"></div>
         `;
         document.body.appendChild(overlay);
-        const close = () => overlay.classList.add('hidden');
+
+        const state = { scale: 1, tx: 0, ty: 0, dragging: false, startX: 0, startY: 0, origTx: 0, origTy: 0 };
+        overlay._cigState = state;
+
+        const applyTransform = () => {
+            const img = document.getElementById('cig_lightbox_img');
+            const pct = document.getElementById('cig_lb_zoom_reset');
+            if (img) {
+                img.style.transform = `translate3d(${state.tx}px, ${state.ty}px, 0) scale(${state.scale})`;
+                img.classList.toggle('is-zoomed', state.scale > 1.01);
+            }
+            if (pct) pct.textContent = `${Math.round(state.scale * 100)}%`;
+        };
+        overlay._cigApply = applyTransform;
+
+        const setScale = nextScale => {
+            state.scale = Math.max(0.5, Math.min(4, Math.round(nextScale * 100) / 100));
+            if (state.scale <= 1) {
+                state.tx = 0;
+                state.ty = 0;
+            }
+            applyTransform();
+        };
+
+        const close = () => {
+            overlay.classList.add('hidden');
+            state.dragging = false;
+        };
+
         overlay.addEventListener('click', e => {
-            if (e.target === overlay || e.target.closest('#cig_lightbox_close') || e.target.id === 'cig_lightbox_img') {
+            if (e.target === overlay || e.target.id === 'cig_lightbox_stage' || e.target.closest('#cig_lightbox_close')) {
                 close();
             }
         });
-        document.addEventListener('keydown', e => {
-            if (e.key === 'Escape' && !overlay.classList.contains('hidden')) close();
+        document.getElementById('cig_lb_zoom_in')?.addEventListener('click', e => {
+            e.stopPropagation();
+            setScale(state.scale + 0.25);
         });
+        document.getElementById('cig_lb_zoom_out')?.addEventListener('click', e => {
+            e.stopPropagation();
+            setScale(state.scale - 0.25);
+        });
+        document.getElementById('cig_lb_zoom_reset')?.addEventListener('click', e => {
+            e.stopPropagation();
+            state.tx = 0;
+            state.ty = 0;
+            setScale(1);
+        });
+        document.getElementById('cig_lb_zoom_fit')?.addEventListener('click', e => {
+            e.stopPropagation();
+            if (state.scale > 1.1) {
+                state.tx = 0;
+                state.ty = 0;
+                setScale(1);
+            } else {
+                setScale(2);
+            }
+        });
+
+        const stage = document.getElementById('cig_lightbox_stage');
+        const imgEl = document.getElementById('cig_lightbox_img');
+        stage?.addEventListener(
+            'wheel',
+            e => {
+                e.preventDefault();
+                const delta = e.deltaY < 0 ? 0.2 : -0.2;
+                setScale(state.scale + delta);
+            },
+            { passive: false },
+        );
+
+        imgEl?.addEventListener('dblclick', e => {
+            e.stopPropagation();
+            if (state.scale > 1.1) {
+                state.tx = 0;
+                state.ty = 0;
+                setScale(1);
+            } else {
+                setScale(2);
+            }
+        });
+
+        imgEl?.addEventListener('pointerdown', e => {
+            if (state.scale <= 1.01) return;
+            e.preventDefault();
+            state.dragging = true;
+            state.startX = e.clientX;
+            state.startY = e.clientY;
+            state.origTx = state.tx;
+            state.origTy = state.ty;
+            imgEl.setPointerCapture?.(e.pointerId);
+            imgEl.classList.add('is-dragging');
+        });
+        imgEl?.addEventListener('pointermove', e => {
+            if (!state.dragging) return;
+            state.tx = state.origTx + (e.clientX - state.startX);
+            state.ty = state.origTy + (e.clientY - state.startY);
+            applyTransform();
+        });
+        const stopDrag = e => {
+            if (!state.dragging) return;
+            state.dragging = false;
+            imgEl?.releasePointerCapture?.(e.pointerId);
+            imgEl?.classList.remove('is-dragging');
+        };
+        imgEl?.addEventListener('pointerup', stopDrag);
+        imgEl?.addEventListener('pointercancel', stopDrag);
+
+        document.addEventListener(
+            'keydown',
+            e => {
+                if (overlay.classList.contains('hidden')) return;
+                if (e.key === 'Escape') {
+                    e.stopPropagation();
+                    close();
+                } else if (e.key === '+' || e.key === '=') {
+                    setScale(state.scale + 0.25);
+                } else if (e.key === '-' || e.key === '_') {
+                    setScale(state.scale - 0.25);
+                } else if (e.key === '0') {
+                    state.tx = 0;
+                    state.ty = 0;
+                    setScale(1);
+                }
+            },
+            true,
+        );
     }
+
     const imgEl = document.getElementById('cig_lightbox_img');
     const capEl = document.getElementById('cig_lightbox_cap');
+    const rawLink = document.getElementById('cig_lb_open_raw');
+    if (overlay._cigState) {
+        overlay._cigState.scale = 1;
+        overlay._cigState.tx = 0;
+        overlay._cigState.ty = 0;
+        overlay._cigState.dragging = false;
+    }
+    overlay._cigApply?.();
     if (imgEl) imgEl.src = url;
+    if (rawLink) rawLink.href = url;
     if (capEl) {
         capEl.textContent = caption || '';
         capEl.classList.toggle('hidden', !caption);
@@ -580,32 +723,43 @@ async function regenerateInlineCard(messageIndex, cardEl, mode = 'image_only') {
 function ensureInlineLightboxListener() {
     if (inlineLightboxListenerBound) return;
     inlineLightboxListenerBound = true;
-    document.addEventListener('click', e => {
-        // 1. Inline action buttons (supports both .cig-* and SillyTavern DOMPurify .custom-cig-*)
-        const regenImgBtn = e.target?.closest?.('.cig-act-regen-img, .custom-cig-act-regen-img');
-        const regenAllBtn = e.target?.closest?.('.cig-act-regen-all, .custom-cig-act-regen-all');
-        if (regenImgBtn || regenAllBtn) {
+    document.addEventListener(
+        'click',
+        e => {
+            const target = e.target;
+            if (!target || typeof target.closest !== 'function') return;
+
+            // 1. Inline action buttons (supports both .cig-* and SillyTavern DOMPurify .custom-cig-*)
+            const regenImgBtn = target.closest('.cig-act-regen-img, .custom-cig-act-regen-img');
+            const regenAllBtn = target.closest('.cig-act-regen-all, .custom-cig-act-regen-all');
+            if (regenImgBtn || regenAllBtn) {
+                e.preventDefault();
+                e.stopPropagation();
+                e.stopImmediatePropagation?.();
+                const btn = regenImgBtn || regenAllBtn;
+                const cardEl = btn.closest('.cig-inline-card, .custom-cig-inline-card');
+                const mesEl = btn.closest('.mes');
+                const msgIdx = mesEl ? Number(mesEl.getAttribute('mesid')) : NaN;
+                if (cardEl && Number.isInteger(msgIdx) && msgIdx >= 0) {
+                    regenerateInlineCard(msgIdx, cardEl, regenAllBtn ? 'full' : 'image_only');
+                }
+                return;
+            }
+
+            // 2. Click inline generated image to open zoomable fullscreen lightbox
+            const img = target.closest(
+                'img.cig-inline-img, img.custom-cig-inline-img, .cig-inline-card img, .custom-cig-inline-card img',
+            );
+            if (!img) return;
             e.preventDefault();
             e.stopPropagation();
-            const btn = regenImgBtn || regenAllBtn;
-            const cardEl = btn.closest('.cig-inline-card, .custom-cig-inline-card');
-            const mesEl = btn.closest('.mes');
-            const msgIdx = mesEl ? Number(mesEl.getAttribute('mesid')) : NaN;
-            if (cardEl && Number.isInteger(msgIdx) && msgIdx >= 0) {
-                regenerateInlineCard(msgIdx, cardEl, regenAllBtn ? 'full' : 'image_only');
-            }
-            return;
-        }
-
-        // 2. Click inline generated image to open fullscreen lightbox
-        const img = e.target?.closest?.('img.cig-inline-img, img.custom-cig-inline-img, .cig-inline-card img, .custom-cig-inline-card img');
-        if (!img) return;
-        e.preventDefault();
-        e.stopPropagation();
-        const src = img.getAttribute('src') || img.src;
-        const alt = img.getAttribute('alt') || '';
-        openImageLightbox(src, alt);
-    });
+            e.stopImmediatePropagation?.();
+            const src = img.getAttribute('src') || img.currentSrc || img.src;
+            const alt = img.getAttribute('alt') || '';
+            openImageLightbox(src, alt);
+        },
+        true,
+    );
 }
 
 async function askInput(title, message, defaultValue = '') {
@@ -1286,12 +1440,14 @@ function renderSnippetList() {
         .map(item => {
             const isEnabled = item.enabled !== false;
             const itemTokens = estimateTokenCount(`[${item.category || '词库'}] ${item.title || '参考条目'}\n${String(item.prompt || '').trim()}`);
+            const customMark = item.customized ? `<span class="cig-snippet-badge cig-badge-edited" title="已手动修改，插件升级时不会覆盖">已改</span>` : '';
             return `
                 <div class="cig-snippet-card${isEnabled ? '' : ' is-disabled'}" data-snip-id="${escapeHtml(item.id)}">
                     <div class="cig-snippet-header">
                         <span class="cig-snippet-title" title="${escapeHtml(item.title)}">${escapeHtml(item.title)}</span>
-                        <div class="cig-row" style="gap:7px;flex-shrink:0;">
+                        <div class="cig-row" style="gap:6px;flex-shrink:0;">
                             <span class="cig-snippet-tok" title="该词条发给Tag生成AI 的预估 Token 数">~${formatTokenCount(itemTokens)} tok</span>
+                            ${customMark}
                             <span class="cig-snippet-badge">${escapeHtml(item.category || '自定义')}</span>
                             <label class="cig-switch-label" title="开启后将自动提供给Tag生成AI 参考复用">
                                 <input type="checkbox" class="cig-switch-input" data-snip-toggle="1" ${isEnabled ? 'checked' : ''} />
@@ -1299,8 +1455,11 @@ function renderSnippetList() {
                             </label>
                         </div>
                     </div>
-                    <div class="cig-snippet-text">${escapeHtml(item.prompt)}</div>
+                    <div class="cig-snippet-text" title="双击可快速编辑">${escapeHtml(item.prompt)}</div>
                     <div class="cig-snippet-actions" style="justify-content:flex-end;">
+                        <button type="button" class="menu_button cig-btn-sm" data-snip-act="edit" title="编辑标题、分类、标签与内容">
+                            <i class="fa-solid fa-pen-to-square"></i> 编辑
+                        </button>
                         <button type="button" class="menu_button cig-btn-sm" data-snip-act="copy" title="复制内容">
                             <i class="fa-solid fa-copy"></i> 复制
                         </button>
@@ -1312,6 +1471,145 @@ function renderSnippetList() {
             `;
         })
         .join('');
+}
+
+function updateSnippetEditorStats() {
+    const statsEl = document.getElementById('cig_snip_ed_stats');
+    if (!statsEl) return;
+    const title = String(document.getElementById('cig_snip_ed_title')?.value || '').trim();
+    const cat = String(document.getElementById('cig_snip_ed_cat')?.value || '自定义').trim();
+    const prompt = String(document.getElementById('cig_snip_ed_prompt')?.value || '').trim();
+    const tok = prompt ? estimateTokenCount(`[${cat || '词库'}] ${title || '参考条目'}\n${prompt}`) : 0;
+    statsEl.textContent = `${prompt.length} 字 · ~${formatTokenCount(tok)} tok`;
+}
+
+function openSnippetEditor(snippetId = null) {
+    const modal = document.getElementById('cig_snippet_editor_modal');
+    if (!modal) return;
+    const s = getSettings();
+    const item = snippetId ? s.promptSnippets.find(x => x && x.id === snippetId) : null;
+    const heading = document.getElementById('cig_snip_ed_heading');
+    const idEl = document.getElementById('cig_snip_ed_id');
+    const titleEl = document.getElementById('cig_snip_ed_title');
+    const catEl = document.getElementById('cig_snip_ed_cat');
+    const tagsEl = document.getElementById('cig_snip_ed_tags');
+    const enabledEl = document.getElementById('cig_snip_ed_enabled');
+    const promptEl = document.getElementById('cig_snip_ed_prompt');
+    const resetBtn = document.getElementById('cig_snip_ed_reset');
+
+    if (item) {
+        if (heading) heading.innerHTML = `<i class="fa-solid fa-pen-to-square"></i> 编辑词条`;
+        if (idEl) idEl.value = item.id;
+        if (titleEl) titleEl.value = item.title || '';
+        if (catEl) catEl.value = item.category || '自定义';
+        if (tagsEl) tagsEl.value = Array.isArray(item.tags) ? item.tags.join(', ') : '';
+        if (enabledEl) enabledEl.checked = item.enabled !== false;
+        if (promptEl) promptEl.value = item.prompt || '';
+        const hasBuiltinDef = DEFAULT_SNIPPETS.some(d => d && d.id === item.id);
+        if (resetBtn) resetBtn.classList.toggle('hidden', !hasBuiltinDef);
+    } else {
+        const activeCat = String(document.getElementById('cig_snippet_cat_filter')?.value || '').trim();
+        const defaultCat = activeCat && activeCat !== '__other__' ? activeCat : '自定义';
+        if (heading) heading.innerHTML = `<i class="fa-solid fa-plus"></i> 新建提示词库条目`;
+        if (idEl) idEl.value = '';
+        if (titleEl) titleEl.value = '';
+        if (catEl) catEl.value = defaultCat;
+        if (tagsEl) tagsEl.value = '';
+        if (enabledEl) enabledEl.checked = true;
+        if (promptEl) promptEl.value = '';
+        if (resetBtn) resetBtn.classList.add('hidden');
+    }
+
+    updateSnippetEditorStats();
+    modal.classList.remove('hidden');
+    setTimeout(() => titleEl?.focus?.(), 30);
+}
+
+function closeSnippetEditor() {
+    document.getElementById('cig_snippet_editor_modal')?.classList.add('hidden');
+}
+
+function saveSnippetEditor() {
+    const id = String(document.getElementById('cig_snip_ed_id')?.value || '').trim();
+    const title = String(document.getElementById('cig_snip_ed_title')?.value || '').trim();
+    const category = String(document.getElementById('cig_snip_ed_cat')?.value || '').trim() || '自定义';
+    const rawTags = String(document.getElementById('cig_snip_ed_tags')?.value || '');
+    const tags = rawTags
+        .split(/[,，\s]+/)
+        .map(t => t.trim())
+        .filter(Boolean);
+    const enabled = Boolean(document.getElementById('cig_snip_ed_enabled')?.checked);
+    const prompt = String(document.getElementById('cig_snip_ed_prompt')?.value || '').trim();
+
+    if (!title) {
+        notify('warning', '请填写词条标题');
+        document.getElementById('cig_snip_ed_title')?.focus?.();
+        return;
+    }
+    if (!prompt) {
+        notify('warning', '请填写提示词内容');
+        document.getElementById('cig_snip_ed_prompt')?.focus?.();
+        return;
+    }
+
+    const s = getSettings();
+    if (id) {
+        const existing = s.promptSnippets.find(x => x && x.id === id);
+        if (existing) {
+            existing.title = title;
+            existing.category = category;
+            existing.tags = tags;
+            existing.enabled = enabled;
+            existing.prompt = prompt;
+            if (existing.source === 'builtin') {
+                existing.customized = true;
+            }
+            saveSettings();
+            closeSnippetEditor();
+            renderSnippetList();
+            notify('success', `已保存词条「${title}」`);
+            return;
+        }
+    }
+
+    const newItem = {
+        id: makeId('snip'),
+        title,
+        category,
+        tags,
+        prompt,
+        negativePrompt: '',
+        createdAt: Date.now(),
+        source: 'custom',
+        origin: 'user',
+        kind: category === 'NSFW·词库' ? 'nsfw' : 'custom',
+        enabled,
+    };
+    s.promptSnippets.unshift(newItem);
+    saveSettings();
+    closeSnippetEditor();
+    renderSnippetList();
+    notify('success', `已新建词条「${title}」`);
+}
+
+function resetBuiltinSnippetInEditor() {
+    const id = String(document.getElementById('cig_snip_ed_id')?.value || '').trim();
+    if (!id) return;
+    const def = DEFAULT_SNIPPETS.find(d => d && d.id === id);
+    if (!def) return;
+    const s = getSettings();
+    const existing = s.promptSnippets.find(x => x && x.id === id);
+    if (existing) {
+        existing.title = def.title;
+        existing.category = def.category;
+        existing.tags = cloneData(def.tags || []);
+        existing.prompt = def.prompt;
+        existing.customized = false;
+        saveSettings();
+        openSnippetEditor(id);
+        renderSnippetList();
+        notify('success', `已恢复内置词条「${def.title}」为默认内容`);
+    }
 }
 
 function renderGallery() {
@@ -2433,6 +2731,9 @@ function bindPanelEvents() {
         renderSnippetList();
         notify('info', `已停用当前筛选的 ${list.length} 条词库`);
     });
+    document.getElementById('cig_snippet_add_btn')?.addEventListener('click', () => {
+        openSnippetEditor(null);
+    });
     document.getElementById('cig_snippet_export_btn').addEventListener('click', () => {
         downloadTextFile('cig-snippets.json', JSON.stringify({ promptSnippets: getSettings().promptSnippets }, null, 2));
     });
@@ -2442,10 +2743,10 @@ function bindPanelEvents() {
         s.mossLibraryVersion = MOSS_LIBRARY_VERSION;
         saveSettings();
         renderSnippetList();
-        notify('success', added > 0 ? `已补全 ${added} 条官方 MOSS 与动漫 Tag 词库` : '官方 MOSS 与动漫 Tag 词库已是完整最新状态');
+        notify('success', added > 0 ? `已补全 ${added} 条内置词库` : '内置官方、NSFW 与动漫词库已是完整最新状态');
     });
     document.getElementById('cig_snippet_clear_btn').addEventListener('click', async () => {
-        if (!(await askConfirm('清空导入片段', '确定删除所有外部导入的片段吗？（保留内置官方与动漫词库）'))) return;
+        if (!(await askConfirm('清空导入片段', '确定删除所有外部导入/自定义的片段吗？（保留内置词库）'))) return;
         const s = getSettings();
         s.promptSnippets = s.promptSnippets.filter(item => item.source === 'builtin');
         saveSettings();
@@ -2463,6 +2764,14 @@ function bindPanelEvents() {
         card.classList.toggle('is-disabled', !item.enabled);
         updateLibraryTokenStatsUI();
     });
+    document.getElementById('cig_snippet_list').addEventListener('dblclick', e => {
+        const textEl = e.target.closest('.cig-snippet-text');
+        if (!textEl) return;
+        const card = textEl.closest('.cig-snippet-card');
+        if (card?.dataset.snipId) {
+            openSnippetEditor(card.dataset.snipId);
+        }
+    });
     document.getElementById('cig_snippet_list').addEventListener('click', async e => {
         const btn = e.target.closest('button[data-snip-act]');
         if (!btn) return;
@@ -2472,7 +2781,9 @@ function bindPanelEvents() {
         if (!item) return;
 
         const act = btn.dataset.snipAct;
-        if (act === 'studio') {
+        if (act === 'edit') {
+            openSnippetEditor(item.id);
+        } else if (act === 'studio') {
             openFloatingWindow({ tab: 'studio', initialPrompt: item.prompt, initialNegative: item.negativePrompt || '' });
         } else if (act === 'prefix') {
             const cur = getActivePreset();
@@ -2489,11 +2800,40 @@ function bindPanelEvents() {
         } else if (act === 'copy') {
             await copyToClipboard(item.prompt);
         } else if (act === 'delete') {
+            if (!(await askConfirm('删除词条', `确定删除词条「${item.title}」吗？`))) return;
             s.promptSnippets = s.promptSnippets.filter(x => x.id !== item.id);
             saveSettings();
             renderSnippetList();
+            notify('info', `已删除词条「${item.title}」`);
         }
     });
+
+    // Snippet editor modal events
+    document.getElementById('cig_snip_ed_close')?.addEventListener('click', closeSnippetEditor);
+    document.getElementById('cig_snip_ed_cancel')?.addEventListener('click', closeSnippetEditor);
+    document.getElementById('cig_snip_ed_save')?.addEventListener('click', saveSnippetEditor);
+    document.getElementById('cig_snip_ed_reset')?.addEventListener('click', resetBuiltinSnippetInEditor);
+    document.getElementById('cig_snippet_editor_modal')?.addEventListener('click', e => {
+        if (e.target?.id === 'cig_snippet_editor_modal') closeSnippetEditor();
+    });
+    ['cig_snip_ed_title', 'cig_snip_ed_cat', 'cig_snip_ed_prompt'].forEach(id => {
+        document.getElementById(id)?.addEventListener('input', updateSnippetEditorStats);
+    });
+    document.getElementById('cig_snip_ed_prompt')?.addEventListener('keydown', e => {
+        if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+            e.preventDefault();
+            saveSnippetEditor();
+        }
+    });
+    document.addEventListener('keydown', e => {
+        if (e.key === 'Escape') {
+            const modal = document.getElementById('cig_snippet_editor_modal');
+            if (modal && !modal.classList.contains('hidden')) {
+                e.stopPropagation();
+                closeSnippetEditor();
+            }
+        }
+    }, true);
 
     // ---- Artist String events ----
     document.getElementById('cig_artist_enabled')?.addEventListener('change', e => {
