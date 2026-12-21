@@ -1427,9 +1427,7 @@ async function processMessageMarkers(messageIndex, opts = {}) {
     const profile = getActiveApiProfile();
     const preset = getActivePreset();
     const rawSz = parseSize(preset.recommendedSize, profile.width, profile.height);
-    const sz = profile.type === API_TYPES.NOVELAI
-        ? { width: alignTo64(rawSz.width, 832), height: alignTo64(rawSz.height, 1216) }
-        : rawSz;
+    const sz = normalizeLatentDimensions(rawSz.width, rawSz.height);
     let generatedCount = 0;
 
     try {
@@ -1531,7 +1529,7 @@ async function processMessageMarkers(messageIndex, opts = {}) {
                 negativePrompt: finalNeg,
                 presetName: `${preset.name} (自动)`,
                 profileName: profile.name,
-                size: `${sz.width}x${sz.height}`,
+                size: `${result.request?.meta?.width ?? sz.width}x${result.request?.meta?.height ?? sz.height}`,
                 characters: matchedChars.map(c => c.name),
             });
 
@@ -1627,7 +1625,7 @@ async function runStudioGeneration() {
                 negativePrompt: finalNeg,
                 presetName: preset.name,
                 profileName: profile.name,
-                size: `${width}x${height}`,
+                size: `${result.request?.meta?.width ?? width}x${result.request?.meta?.height ?? height}`,
             });
         }
 
@@ -2705,8 +2703,9 @@ function bindPanelEvents() {
         isGenerating = true;
         updateFloatingIndicators('测试生图...');
         try {
-            const testW = profile.type === API_TYPES.NOVELAI ? alignTo64(Math.min(profile.width || 832, 1024), 832) : Math.min(profile.width || 1024, 1024);
-            const testH = profile.type === API_TYPES.NOVELAI ? alignTo64(Math.min(profile.height || 1024, 1024), 1024) : Math.min(profile.height || 1024, 1024);
+            const testDim = normalizeLatentDimensions(profile.width, profile.height);
+            const testW = testDim.width;
+            const testH = testDim.height;
             const testPrompt = 'A cute glowing glass lantern resting on moss-covered stone in a quiet twilight forest, soft warm light, detailed illustration.';
             const result = await generateImage({
                 profile,
@@ -2723,7 +2722,7 @@ function bindPanelEvents() {
                 negativePrompt: preset?.negativePrompt || '',
                 presetName: 'API 测试',
                 profileName: profile.name,
-                size: `${testW}x${testH}`,
+                size: `${result.request?.meta?.width ?? testW}x${result.request?.meta?.height ?? testH}`,
             });
             notify('success', '测试生图成功！已存入画廊并弹出预览');
             await openImageLightbox(savedUrl, `测试成功 (${profile.name})`);
