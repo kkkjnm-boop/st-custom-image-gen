@@ -199,6 +199,14 @@ export const DEFAULT_SETTINGS = Object.freeze({
     injectTemplate: '在回复末尾，如果当前场景适合配图，请附加一段 <img_prompt>...</img_prompt> 标签，用简洁具体的英文描述当前画面（需呈现的文字用双引号保留原文）。',
     llmContextMessages: 4,
     llmUseChatContext: true,
+    // Floating launcher & window preferences
+    floatingBallEnabled: true,
+    floatingBallOpacity: 0.9,
+    floatingBallPos: null,
+    floatingWinPos: null,
+    floatingWinSize: { width: 680, height: 640 },
+    floatingWinMaximized: false,
+    activeTab: 'studio',
 });
 
 /**

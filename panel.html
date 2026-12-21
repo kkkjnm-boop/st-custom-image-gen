@@ -1,0 +1,528 @@
+<!-- 可拖拽悬浮球 -->
+<button id="cig_fab" type="button" class="cig-fab hidden" title="自定义生图助手（点击打开悬浮窗，按住拖动位置）" aria-label="打开自定义生图助手悬浮窗">
+    <i id="cig_fab_icon" class="fa-solid fa-paintbrush"></i>
+    <span id="cig_fab_badge" class="cig-fab-badge hidden"></span>
+</button>
+
+<!-- 统一可拖拽 / 可缩放主悬浮窗 -->
+<section id="cig_window" class="cig-window hidden" role="dialog" aria-label="自定义生图 API 助手">
+    <header id="cig_win_header" class="cig-win-header">
+        <div class="cig-win-title">
+            <i class="fa-solid fa-paintbrush"></i>
+            <span>自定义生图助手</span>
+            <span id="cig_win_status_pill" class="cig-status-pill hidden"></span>
+        </div>
+        <div class="cig-win-controls">
+            <button id="cig_win_min_btn" type="button" class="cig-win-ctrl" title="收起到悬浮球">
+                <i class="fa-solid fa-minus"></i>
+            </button>
+            <button id="cig_win_max_btn" type="button" class="cig-win-ctrl" title="最大化 / 还原">
+                <i class="fa-solid fa-expand"></i>
+            </button>
+            <button id="cig_win_close_btn" type="button" class="cig-win-ctrl cig-win-close" title="关闭 (ESC)">
+                <i class="fa-solid fa-xmark"></i>
+            </button>
+        </div>
+    </header>
+
+    <!-- 顶部页签栏 -->
+    <nav class="cig-tabs" role="tablist">
+        <button type="button" class="cig-tab active" data-tab="studio">
+            <i class="fa-solid fa-wand-magic-sparkles"></i><span>生图</span>
+        </button>
+        <button type="button" class="cig-tab" data-tab="gallery">
+            <i class="fa-solid fa-images"></i><span>画廊</span>
+        </button>
+        <button type="button" class="cig-tab" data-tab="import">
+            <i class="fa-solid fa-file-import"></i><span>导入</span>
+        </button>
+        <button type="button" class="cig-tab" data-tab="presets">
+            <i class="fa-solid fa-bookmark"></i><span>预设</span>
+        </button>
+        <button type="button" class="cig-tab" data-tab="api">
+            <i class="fa-solid fa-plug"></i><span>API</span>
+        </button>
+        <button type="button" class="cig-tab" data-tab="chat">
+            <i class="fa-solid fa-gear"></i><span>设置</span>
+        </button>
+    </nav>
+
+    <!-- 内容滚动区 -->
+    <div class="cig-win-body">
+        <!-- Tab 1: 生图工作台 -->
+        <div class="cig-tab-panel active" data-panel="studio">
+            <div id="cig_st_target_bar" class="cig-target-bar hidden">
+                <span id="cig_st_target_label"></span>
+                <button id="cig_st_clear_target_btn" type="button" class="menu_button cig-btn-sm">
+                    切换为自由/最新消息
+                </button>
+            </div>
+
+            <div class="cig-grid-2">
+                <label class="cig-field">
+                    <span>API 配置</span>
+                    <select id="cig_st_api" class="text_pole"></select>
+                </label>
+                <label class="cig-field">
+                    <span>提示词预设</span>
+                    <select id="cig_st_preset" class="text_pole"></select>
+                </label>
+            </div>
+
+            <div class="cig-row cig-row-wrap">
+                <select id="cig_st_snippet" class="text_pole flex1">
+                    <option value="">-- 从片段库快速填入 --</option>
+                </select>
+                <button id="cig_st_load_snip" type="button" class="menu_button cig-btn-sm">填入</button>
+                <button id="cig_st_llm_btn" type="button" class="menu_button cig-btn-sm" title="调用当前酒馆 LLM 按预设规则扩写">
+                    <i class="fa-solid fa-sparkles"></i> LLM 扩写
+                </button>
+            </div>
+
+            <label class="cig-field">
+                <span>正向提示词（支持自然语言 / Tag / MOSS-Image JSON Layout）</span>
+                <textarea id="cig_st_prompt" class="text_pole textarea_compact" rows="5" placeholder="输入画面描述，或从上方选择片段 / 点击「LLM 扩写」..."></textarea>
+            </label>
+
+            <label class="cig-field">
+                <span>负面提示词</span>
+                <textarea id="cig_st_neg" class="text_pole textarea_compact" rows="2" placeholder="可选：nsfw, worst quality, bad anatomy, watermark, jpeg artifact"></textarea>
+            </label>
+
+            <div class="cig-grid-3">
+                <label class="cig-field">
+                    <span>宽度 (W)</span>
+                    <input id="cig_st_w" type="number" class="text_pole" step="16" min="64" value="1024" />
+                </label>
+                <label class="cig-field">
+                    <span>高度 (H)</span>
+                    <input id="cig_st_h" type="number" class="text_pole" step="16" min="64" value="1024" />
+                </label>
+                <label class="cig-field">
+                    <span>张数 (n)</span>
+                    <input id="cig_st_n" type="number" class="text_pole" min="1" max="4" value="1" />
+                </label>
+            </div>
+
+            <div class="cig-row cig-row-between cig-row-wrap">
+                <div class="cig-row cig-row-wrap">
+                    <button type="button" class="menu_button cig-btn-sm" data-st-size="1024x1024">1:1</button>
+                    <button type="button" class="menu_button cig-btn-sm" data-st-size="832x1216">2:3</button>
+                    <button type="button" class="menu_button cig-btn-sm" data-st-size="1216x832">3:2</button>
+                    <button type="button" class="menu_button cig-btn-sm" data-st-size="1536x1024">1536×1024</button>
+                    <button type="button" class="menu_button cig-btn-sm" data-st-size="1344x768">16:9</button>
+                    <button type="button" class="menu_button cig-btn-sm" data-st-size="768x1344">9:16</button>
+                </div>
+                <label class="checkbox_label" for="cig_st_affix">
+                    <input id="cig_st_affix" type="checkbox" checked />
+                    <span>自动拼接预设前后缀</span>
+                </label>
+            </div>
+
+            <div class="cig-row cig-row-wrap">
+                <button id="cig_st_gen_btn" type="button" class="menu_button cig-btn-sm cig-btn-primary">
+                    <i class="fa-solid fa-paintbrush"></i> 开始生图
+                </button>
+                <button id="cig_st_cancel_btn" type="button" class="menu_button cig-btn-sm hidden">
+                    <i class="fa-solid fa-stop"></i> 取消
+                </button>
+                <button id="cig_st_save_snip_btn" type="button" class="menu_button cig-btn-sm">
+                    <i class="fa-solid fa-bookmark"></i> 存为片段
+                </button>
+                <button id="cig_st_clear_btn" type="button" class="menu_button cig-btn-sm" title="清空当前输入框">
+                    <i class="fa-solid fa-eraser"></i> 清空
+                </button>
+                <span id="cig_st_status" class="cig-hint"></span>
+            </div>
+
+            <div id="cig_st_preview" class="cig-studio-preview">
+                <span class="cig-hint">点击「开始生图」后，结果会保留在此处；收起悬浮窗也不会丢失当前进度与预览。</span>
+            </div>
+        </div>
+
+        <!-- Tab 2: 历史画廊 -->
+        <div class="cig-tab-panel" data-panel="gallery">
+            <div class="cig-row cig-row-between cig-row-wrap">
+                <input id="cig_gal_search" type="text" class="text_pole flex1" placeholder="搜索提示词、预设或 API 名称..." />
+                <span class="cig-hint">共 <b id="cig_gal_count">0</b> 张</span>
+                <button id="cig_gal_clear" type="button" class="menu_button cig-btn-sm">
+                    <i class="fa-solid fa-broom"></i> 清空历史
+                </button>
+            </div>
+            <div id="cig_gal_grid" class="cig-gallery-grid"></div>
+        </div>
+
+        <!-- Tab 3: 外部导入与片段库 -->
+        <div class="cig-tab-panel" data-panel="import">
+            <div id="cig_dropzone" class="cig-dropzone">
+                <i class="fa-solid fa-cloud-arrow-up"></i>
+                <div>拖拽或点击选择外部文件（支持 <code>.txt</code> / <code>.md</code> / <code>.json</code> / <code>.yaml</code>）</div>
+                <input id="cig_import_file" type="file" accept=".txt,.md,.json,.yaml,.yml" multiple class="hidden" />
+            </div>
+
+            <div class="cig-row">
+                <input id="cig_import_url" type="text" class="text_pole flex1" placeholder="可选：输入外部提示词原始文本 URL (raw.githubusercontent.com 等)" />
+                <button id="cig_import_fetch_btn" type="button" class="menu_button cig-btn-sm">
+                    <i class="fa-solid fa-globe"></i> 抓取
+                </button>
+            </div>
+
+            <label class="cig-field">
+                <div class="cig-row cig-row-between">
+                    <span>或直接粘贴外部提示词 / 规则 / MOSS-Image JSON Layout 草稿</span>
+                    <select id="cig_import_split_mode" class="text_pole cig-select-compact" title="多条文本拆分规则">
+                        <option value="auto">自动拆分</option>
+                        <option value="single">保持为单条</option>
+                        <option value="hr">按 --- 分割</option>
+                        <option value="heading">按 # 标题分割</option>
+                        <option value="blank">按空行分割</option>
+                    </select>
+                </div>
+                <textarea id="cig_import_textarea" class="text_pole textarea_compact cig-mono" rows="5" placeholder="粘贴任意提示词文本、Markdown 规范（如 SKILL.md）、MOSS-Image Layout JSON 草稿或预设包 JSON..."></textarea>
+            </label>
+
+            <div id="cig_import_preview" class="cig-preview-box hidden"></div>
+
+            <div class="cig-grid-2 cig-import-actions">
+                <button id="cig_import_as_system" type="button" class="menu_button cig-btn-sm">
+                    <i class="fa-solid fa-scroll"></i> 设为当前预设扩写规则
+                </button>
+                <button id="cig_import_as_preset" type="button" class="menu_button cig-btn-sm">
+                    <i class="fa-solid fa-bookmark"></i> 导入为新预设
+                </button>
+                <button id="cig_import_as_snippets" type="button" class="menu_button cig-btn-sm">
+                    <i class="fa-solid fa-layer-group"></i> 加入提示词片段库
+                </button>
+                <button id="cig_import_to_studio" type="button" class="menu_button cig-btn-sm">
+                    <i class="fa-solid fa-wand-magic-sparkles"></i> 载入生图工作台
+                </button>
+            </div>
+
+            <hr class="cig-divider" />
+
+            <div class="cig-row cig-row-between">
+                <b>已保存片段库 (<span id="cig_snippet_count">0</span>)</b>
+                <div class="cig-row">
+                    <button id="cig_snippet_export_btn" type="button" class="menu_button cig-btn-sm" title="导出片段库 JSON">
+                        <i class="fa-solid fa-download"></i> 导出
+                    </button>
+                    <button id="cig_snippet_clear_btn" type="button" class="menu_button cig-btn-sm" title="清空导入片段">
+                        <i class="fa-solid fa-broom"></i> 清空
+                    </button>
+                </div>
+            </div>
+            <input id="cig_snippet_search" type="text" class="text_pole" placeholder="搜索片段标题、标签或提示词内容..." />
+            <div id="cig_snippet_list" class="cig-snippet-list"></div>
+        </div>
+
+        <!-- Tab 4: 预设管理 -->
+        <div class="cig-tab-panel" data-panel="presets">
+            <div class="cig-row">
+                <select id="cig_preset_select" class="text_pole flex1"></select>
+                <button id="cig_preset_add" type="button" class="menu_button menu_button_icon" title="新建预设">
+                    <i class="fa-solid fa-plus"></i>
+                </button>
+                <button id="cig_preset_dup" type="button" class="menu_button menu_button_icon" title="复制预设">
+                    <i class="fa-solid fa-copy"></i>
+                </button>
+                <button id="cig_preset_rename" type="button" class="menu_button menu_button_icon" title="重命名预设">
+                    <i class="fa-solid fa-pen"></i>
+                </button>
+                <button id="cig_preset_del" type="button" class="menu_button menu_button_icon" title="删除预设">
+                    <i class="fa-solid fa-trash"></i>
+                </button>
+            </div>
+
+            <div class="cig-grid-2">
+                <label class="cig-field">
+                    <span>分类标签</span>
+                    <input id="cig_preset_category" type="text" class="text_pole" placeholder="自然语言 / 版式 / Tag 串" />
+                </label>
+                <label class="cig-field">
+                    <span>推荐尺寸 (WxH)</span>
+                    <input id="cig_preset_size" type="text" class="text_pole" placeholder="1024x1024" />
+                </label>
+            </div>
+
+            <label class="checkbox_label" for="cig_preset_raw_mode">
+                <input id="cig_preset_raw_mode" type="checkbox" />
+                <span>原样透传模式（发送时自动跳过前置/后置词，推荐用于 JSON Layout）</span>
+            </label>
+
+            <label class="cig-field">
+                <span>前置提示词 (Prefix)</span>
+                <textarea id="cig_preset_prefix" class="text_pole textarea_compact" rows="2" placeholder="可选，自动拼接到正向提示词开头"></textarea>
+            </label>
+
+            <label class="cig-field">
+                <span>后置提示词 (Suffix)</span>
+                <textarea id="cig_preset_suffix" class="text_pole textarea_compact" rows="2" placeholder="可选，自动拼接到正向提示词结尾"></textarea>
+            </label>
+
+            <label class="cig-field">
+                <span>默认负面提示词 (Negative Prompt)</span>
+                <textarea id="cig_preset_negative" class="text_pole textarea_compact" rows="2" placeholder="nsfw, worst quality, bad anatomy, watermark, jpeg artifact"></textarea>
+            </label>
+
+            <label class="cig-field">
+                <span>LLM 扩写系统提示词 (System Prompt)</span>
+                <textarea id="cig_preset_system" class="text_pole textarea_compact" rows="6" placeholder="点击「LLM 扩写」时发送给当前对话大模型的规则说明"></textarea>
+            </label>
+
+            <div class="cig-row cig-row-wrap">
+                <button id="cig_preset_export_one" type="button" class="menu_button cig-btn-sm">
+                    <i class="fa-solid fa-file-export"></i> 导出当前预设
+                </button>
+                <button id="cig_preset_export_all" type="button" class="menu_button cig-btn-sm">
+                    <i class="fa-solid fa-download"></i> 导出全部预设
+                </button>
+                <button id="cig_preset_goto_import" type="button" class="menu_button cig-btn-sm">
+                    <i class="fa-solid fa-file-import"></i> 导入外部规则/预设
+                </button>
+            </div>
+        </div>
+
+        <!-- Tab 5: API 配置 -->
+        <div class="cig-tab-panel" data-panel="api">
+            <div class="cig-row">
+                <select id="cig_api_profile_select" class="text_pole flex1"></select>
+                <button id="cig_api_add" type="button" class="menu_button menu_button_icon" title="新建 API 配置">
+                    <i class="fa-solid fa-plus"></i>
+                </button>
+                <button id="cig_api_dup" type="button" class="menu_button menu_button_icon" title="复制当前配置">
+                    <i class="fa-solid fa-copy"></i>
+                </button>
+                <button id="cig_api_rename" type="button" class="menu_button menu_button_icon" title="重命名">
+                    <i class="fa-solid fa-pen"></i>
+                </button>
+                <button id="cig_api_del" type="button" class="menu_button menu_button_icon" title="删除当前配置">
+                    <i class="fa-solid fa-trash"></i>
+                </button>
+            </div>
+
+            <label class="cig-field">
+                <span>协议类型</span>
+                <select id="cig_api_type" class="text_pole">
+                    <option value="openai">OpenAI 兼容（MOSS-Image MOSI API / SiliconFlow / 中转站）</option>
+                    <option value="sdwebui">SD WebUI / Forge（/sdapi/v1/txt2img）</option>
+                    <option value="custom">自定义 JSON 请求模板</option>
+                </select>
+            </label>
+
+            <label class="cig-field">
+                <span>请求地址（Base URL 或完整 Endpoint）</span>
+                <input id="cig_api_url" type="text" class="text_pole" placeholder="https://api.mosi.ai/v1/images/generations" />
+            </label>
+
+            <div class="cig-field">
+                <span>API Key（本地保存在酒馆用户配置中，可留空）</span>
+                <div class="cig-row">
+                    <input id="cig_api_key" type="password" class="text_pole flex1" placeholder="sk-..." autocomplete="off" />
+                    <button id="cig_api_key_toggle" type="button" class="menu_button menu_button_icon" title="显示/隐藏 Key">
+                        <i class="fa-solid fa-eye"></i>
+                    </button>
+                </div>
+            </div>
+
+            <div class="cig-grid-2">
+                <label class="cig-field">
+                    <span>模型名称 (model)</span>
+                    <input id="cig_api_model" type="text" class="text_pole" placeholder="moss-image-sft-1.0" />
+                </label>
+                <label class="cig-field">
+                    <span>返回格式</span>
+                    <select id="cig_api_response_format" class="text_pole">
+                        <option value="b64_json">b64_json（推荐，易持久化）</option>
+                        <option value="url">url（外链地址）</option>
+                        <option value="">不传该字段</option>
+                    </select>
+                </label>
+            </div>
+
+            <div class="cig-grid-3">
+                <label class="cig-field">
+                    <span>宽度 (W)</span>
+                    <input id="cig_api_width" type="number" class="text_pole" min="64" step="16" value="1024" />
+                </label>
+                <label class="cig-field">
+                    <span>高度 (H)</span>
+                    <input id="cig_api_height" type="number" class="text_pole" min="64" step="16" value="1024" />
+                </label>
+                <label class="cig-field">
+                    <span>张数 (n)</span>
+                    <input id="cig_api_n" type="number" class="text_pole" min="1" max="8" value="1" />
+                </label>
+            </div>
+
+            <div class="cig-grid-3">
+                <label class="cig-field">
+                    <span>步数 (steps)</span>
+                    <input id="cig_api_steps" type="number" class="text_pole" min="1" max="150" value="50" />
+                </label>
+                <label class="cig-field">
+                    <span>CFG</span>
+                    <input id="cig_api_cfg" type="number" class="text_pole" min="0" max="30" step="0.5" value="3" />
+                </label>
+                <label class="cig-field">
+                    <span>Seed (-1 随机)</span>
+                    <input id="cig_api_seed" type="number" class="text_pole" value="-1" />
+                </label>
+            </div>
+
+            <div class="cig-grid-2">
+                <label class="cig-field">
+                    <span>采样器 (sampler)</span>
+                    <input id="cig_api_sampler" type="text" class="text_pole" placeholder="Euler" />
+                </label>
+                <label class="cig-field">
+                    <span>超时时间 (秒)</span>
+                    <input id="cig_api_timeout" type="number" class="text_pole" min="10" max="600" value="120" />
+                </label>
+            </div>
+
+            <!-- 自定义协议专用 -->
+            <div id="cig_custom_protocol_block" class="cig-subbox hidden">
+                <div class="cig-grid-2">
+                    <label class="cig-field">
+                        <span>HTTP 方法</span>
+                        <select id="cig_api_method" class="text_pole">
+                            <option value="POST">POST</option>
+                            <option value="PUT">PUT</option>
+                        </select>
+                    </label>
+                    <label class="cig-field">
+                        <span>响应图片路径（支持 || 回退）</span>
+                        <input id="cig_api_response_path" type="text" class="text_pole" placeholder="data[0].b64_json || data[0].url" />
+                    </label>
+                </div>
+                <label class="cig-field">
+                    <span>自定义 Headers JSON</span>
+                    <textarea id="cig_api_headers_json" class="text_pole textarea_compact" rows="2" placeholder='{"X-Custom": "value"}'></textarea>
+                </label>
+                <label class="cig-field">
+                    <span>请求体 JSON 模板（支持 {{prompt}} {{negative_prompt}} {{model}} {{width}} {{height}} {{size}} {{steps}} {{cfg}} {{seed}} {{n}}）</span>
+                    <textarea id="cig_api_body_template" class="text_pole textarea_compact cig-mono" rows="6"></textarea>
+                </label>
+            </div>
+
+            <label class="cig-field">
+                <span>额外请求参数 JSON（合并到请求体，如 shift / quality / style）</span>
+                <textarea id="cig_api_extra_json" class="text_pole textarea_compact cig-mono" rows="2" placeholder='{}'></textarea>
+            </label>
+
+            <div class="cig-row cig-row-between cig-row-wrap">
+                <label class="checkbox_label" for="cig_api_proxy">
+                    <input id="cig_api_proxy" type="checkbox" />
+                    <span>经由酒馆 CORS 代理请求 (/proxy/)</span>
+                </label>
+                <button id="cig_api_test_btn" type="button" class="menu_button cig-btn-sm">
+                    <i class="fa-solid fa-flask"></i> 测试生图
+                </button>
+            </div>
+            <div class="cig-hint">
+                MOSS-Image 官方 / 兼容接口建议使用 16 的倍数分辨率（如 1024×1024、1536×1024）。如浏览器提示跨域 CORS 错误，可勾选 CORS 代理。
+            </div>
+        </div>
+
+        <!-- Tab 6: 通用设置、悬浮窗与自动化 -->
+        <div class="cig-tab-panel" data-panel="chat">
+            <div class="cig-subbox">
+                <div class="cig-subbox-title"><i class="fa-solid fa-window-restore"></i> 悬浮球与入口</div>
+                <label class="checkbox_label" for="cig_enabled">
+                    <input id="cig_enabled" type="checkbox" />
+                    <span>启用扩展功能（自动检测与快捷入口）</span>
+                </label>
+                <label class="checkbox_label" for="cig_fab_enabled">
+                    <input id="cig_fab_enabled" type="checkbox" />
+                    <span>显示可拖拽悬浮球（关闭后仍可从扩展面板/输入栏按钮打开）</span>
+                </label>
+                <label class="cig-field">
+                    <div class="cig-row cig-row-between">
+                        <span>悬浮球透明度</span>
+                        <span id="cig_fab_opacity_val" class="cig-hint">90%</span>
+                    </div>
+                    <input id="cig_fab_opacity" type="range" min="0.3" max="1" step="0.05" value="0.9" />
+                </label>
+                <label class="checkbox_label" for="cig_show_msg_btn">
+                    <input id="cig_show_msg_btn" type="checkbox" />
+                    <span>在每条消息操作栏显示「生图」图标（点击打开悬浮窗并绑定该消息）</span>
+                </label>
+                <label class="checkbox_label" for="cig_show_input_btn">
+                    <input id="cig_show_input_btn" type="checkbox" />
+                    <span>在聊天输入框旁显示快捷「生图」按钮</span>
+                </label>
+                <div class="cig-row">
+                    <button id="cig_reset_floating_pos_btn" type="button" class="menu_button cig-btn-sm">
+                        <i class="fa-solid fa-crosshairs"></i> 重置悬浮球与窗口位置
+                    </button>
+                </div>
+            </div>
+
+            <div class="cig-subbox">
+                <div class="cig-subbox-title"><i class="fa-solid fa-comments"></i> 聊天集成与存储</div>
+                <label class="cig-field">
+                    <span>图片插入聊天方式</span>
+                    <select id="cig_insert_mode" class="text_pole">
+                        <option value="media">附加为消息媒体（推荐，兼容 ST 1.14+ 画廊附件）</option>
+                        <option value="markdown">追加 Markdown 图片语法 (![...](url))</option>
+                        <option value="gallery_only">仅保存到历史画廊（不写入聊天记录）</option>
+                    </select>
+                </label>
+                <label class="checkbox_label" for="cig_save_to_server">
+                    <input id="cig_save_to_server" type="checkbox" />
+                    <span>将 base64 图片自动上传到酒馆服务器 (/api/files/upload) 避免聊天文件膨胀</span>
+                </label>
+                <div class="cig-grid-2">
+                    <label class="cig-field">
+                        <span>历史记录上限（张）</span>
+                        <input id="cig_max_history" type="number" class="text_pole" min="5" max="200" value="30" />
+                    </label>
+                    <label class="cig-field">
+                        <span>LLM 扩写读取上下文条数</span>
+                        <input id="cig_llm_ctx_count" type="number" class="text_pole" min="0" max="20" value="4" />
+                    </label>
+                </div>
+                <label class="checkbox_label" for="cig_llm_use_ctx">
+                    <input id="cig_llm_use_ctx" type="checkbox" />
+                    <span>LLM 扩写时携带近期对话上下文</span>
+                </label>
+            </div>
+
+            <div class="cig-subbox">
+                <div class="cig-subbox-title"><i class="fa-solid fa-robot"></i> 自动化与指令注入</div>
+                <label class="checkbox_label" for="cig_auto_detect">
+                    <input id="cig_auto_detect" type="checkbox" />
+                    <span>自动检测 AI 回复中的生图标记并后台出图</span>
+                </label>
+                <label class="cig-field">
+                    <span>标记匹配正则（第 1 捕获组作为提示词）</span>
+                    <input id="cig_auto_regex" type="text" class="text_pole cig-mono" placeholder="<img_prompt>([\s\S]*?)<\/img_prompt>" />
+                </label>
+                <label class="checkbox_label" for="cig_strip_tag">
+                    <input id="cig_strip_tag" type="checkbox" />
+                    <span>自动出图后移除回复中的标记文本</span>
+                </label>
+                <label class="checkbox_label" for="cig_inject_prompt">
+                    <input id="cig_inject_prompt" type="checkbox" />
+                    <span>向主模型注入指令（提醒回复末尾输出生图标签）</span>
+                </label>
+                <label class="cig-field">
+                    <span>注入指令内容（depth = <span id="cig_inject_depth_val">1</span>）</span>
+                    <textarea id="cig_inject_template" class="text_pole textarea_compact" rows="3"></textarea>
+                </label>
+            </div>
+
+            <div class="cig-row cig-row-wrap">
+                <button id="cig_backup_export_btn" type="button" class="menu_button cig-btn-sm">
+                    <i class="fa-solid fa-box-archive"></i> 导出全部配置备份
+                </button>
+                <button id="cig_reset_defaults_btn" type="button" class="menu_button cig-btn-sm">
+                    <i class="fa-solid fa-rotate-left"></i> 恢复默认预设
+                </button>
+            </div>
+            <div class="cig-hint">
+                斜杠命令：<code>/cimg 提示词</code>、<code>/cimg preset="预设名" size=1024x1024 mode=llm|raw insert=on|off 内容</code>。
+            </div>
+        </div>
+    </div>
+</section>
