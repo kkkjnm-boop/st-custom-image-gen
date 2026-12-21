@@ -1,0 +1,24 @@
+{
+  "promptPresets": [
+    {
+      "name": "水彩绘本插画（示例导入）",
+      "category": "插画",
+      "prefix": "Delicate hand-painted watercolor storybook illustration, soft paper grain, ",
+      "suffix": ", gentle pastel palette, clean composition",
+      "negativePrompt": "3d render, harsh neon, photorealistic, bad anatomy, watermark, text clutter",
+      "recommendedSize": "1024x1024",
+      "rawMode": false,
+      "systemPrompt": "将用户的画面描述改写为柔和的手绘水彩绘本插画提示词（英文）。注重描摹纸张纹理、淡彩配色、人物温和神态与自然留白，不要输出解释，只输出提示词正文。"
+    },
+    {
+      "name": "产品静物棚拍（示例导入）",
+      "category": "摄影",
+      "prefix": "Minimalist commercial studio photograph, soft diffused side lighting, ",
+      "suffix": ", crisp material texture, clean neutral backdrop",
+      "negativePrompt": "cluttered background, harsh shadows, blurry, watermark, low quality",
+      "recommendedSize": "1216x832",
+      "rawMode": false,
+      "systemPrompt": "将需求整理为极简棚拍静物摄影提示词（英文），重点描述器物材质、釉面/金属反光、柔光箱方向以及干净克制的背景色。"
+    }
+  ]
+}

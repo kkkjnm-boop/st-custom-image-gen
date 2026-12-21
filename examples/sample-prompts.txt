@@ -1,0 +1,15 @@
+# 雨夜便利店街角
+prompt: Cinematic night street photograph outside a glowing corner convenience store after rain. A young traveler in a beige trench coat holds a clear umbrella under warm fluorescent awning light, puddles reflecting amber signage and cool cyan streetlights. Subtle 35mm film grain, natural shallow depth of field.
+negative: cartoon, anime, oversaturated, bad anatomy, watermark, blurry
+
+---
+
+# 阳光书房阅读角
+prompt: Warm sunlit reading corner by a tall wooden window overlooking green trees. A linen armchair with a folded cream knit blanket sits beside a low oak table holding an open hardcover book and a steaming ceramic mug. Dust motes float in slanted golden afternoon light, calm editorial interior photography.
+negative: dark, cluttered, plastic texture, watermark, jpeg artifact
+
+---
+
+# 水墨山水茶馆招牌
+prompt: Traditional minimalist teahouse entrance framed by pale stone walls and bamboo shadows. A hanging dark walnut wooden sign features crisp white Chinese calligraphy reading "清风茶舍". Soft overcast daylight, calm poetic composition, high-resolution architectural photography.
+negative: neon lights, modern clutter, distorted characters, watermark

@@ -1,0 +1,30 @@
+{
+  "width": 1536,
+  "height": 1024,
+  "bbox_coord_space": "abs",
+  "bbox_format": "xyxy",
+  "summary": {
+    "meta": ["poster", "minimalist"],
+    "canvas": "single",
+    "caption": "A calm autumn coffee shop launch poster on a warm cream paper backdrop, featuring a minimalist ceramic latte cup on the left and balanced dark-brown Chinese typography on the right."
+  },
+  "items": [
+    {
+      "label": "object",
+      "caption": "A minimalist handmade stoneware coffee cup filled with latte art on a matching saucer, photographed with soft side sunlight and a gentle shadow.",
+      "bbox": [160, 208, 800, 848]
+    },
+    {
+      "label": "text",
+      "caption": "Large dark-brown Chinese headline with crisp serif lettering and generous spacing, no background box.",
+      "text": "秋日第一杯",
+      "bbox": [912, 288, 1408, 448]
+    },
+    {
+      "label": "text",
+      "caption": "Smaller dark-brown Chinese subtitle on two balanced lines, clearly legible.",
+      "text": "现磨手冲 · 每日限定\n营业时间 09:00–20:00",
+      "bbox": [912, 512, 1408, 656]
+    }
+  ]
+}

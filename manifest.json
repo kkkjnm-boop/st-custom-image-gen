@@ -1,0 +1,18 @@
+{
+    "display_name": "自定义生图 API 助手 (Custom Image Gen)",
+    "loading_order": 15,
+    "requires": [],
+    "optional": [],
+    "dependencies": [],
+    "js": "index.js",
+    "css": "style.css",
+    "author": "Custom",
+    "version": "1.0.0",
+    "homePage": "https://github.com/",
+    "auto_update": false,
+    "minimum_client_version": "1.12.0",
+    "hooks": {
+        "enable": "onEnable",
+        "disable": "onDisable"
+    }
+}
