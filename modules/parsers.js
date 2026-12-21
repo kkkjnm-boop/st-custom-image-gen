@@ -748,3 +748,80 @@ export function replaceMarkerRange(text, start, end, replacement) {
     const source = String(text || '');
     return `${source.slice(0, start)}${replacement}${source.slice(end)}`;
 }
+
+/**
+ * Normalize SillyTavern prompt injection depth (0..10), preserving 0 instead of falling back to 1.
+ * @param {number|string} value
+ * @param {number} [fallback=0]
+ * @returns {number}
+ */
+export function normalizeInjectDepth(value, fallback = 0) {
+    if (value === '' || value === null || value === undefined) return fallback;
+    const n = Number(value);
+    if (!Number.isFinite(n)) return fallback;
+    return Math.max(0, Math.min(10, Math.trunc(n)));
+}
+
+function chatMessageContainsNeedle(msg, needle) {
+    if (!msg || !needle) return false;
+    if (typeof msg.content === 'string') return msg.content.includes(needle);
+    if (Array.isArray(msg.content)) {
+        return msg.content.some(part => typeof part?.text === 'string' && part.text.includes(needle));
+    }
+    return false;
+}
+
+/**
+ * Ensure the marker injection instruction exists inside a Chat Completion message array
+ * (used as a guaranteed fallback in SillyTavern's CHAT_COMPLETION_PROMPT_READY event when
+ * custom Prompt Manager presets or other extensions bypass/strip setExtensionPrompt).
+ * Mutates `chat` in place only if not already present.
+ * @param {Array<{role: string, content: string|Array, tool_calls?: Array}>} chat
+ * @param {{ marker?: string, promptText: string, depth?: number, role?: string }} opts
+ * @returns {{ injected: boolean, index: number, reason: string }}
+ */
+export function injectMarkerIntoChatMessages(chat, {
+    marker = '[[CIG_IMAGE]]',
+    promptText = '',
+    depth = 0,
+    role = 'system',
+} = {}) {
+    if (!Array.isArray(chat)) {
+        return { injected: false, index: -1, reason: 'invalid_chat' };
+    }
+    const text = String(promptText || '').trim();
+    if (!text) {
+        return { injected: false, index: -1, reason: 'empty_prompt' };
+    }
+
+    const firstLine = text.split(/\r?\n/)[0].trim();
+    const alreadyPresent = chat.some(msg =>
+        chatMessageContainsNeedle(msg, text) ||
+        (firstLine.length >= 6 && chatMessageContainsNeedle(msg, firstLine) && (!marker || chatMessageContainsNeedle(msg, marker))),
+    );
+    if (alreadyPresent) {
+        return { injected: false, index: -1, reason: 'already_present' };
+    }
+
+    const safeDepth = normalizeInjectDepth(depth, 0);
+    let idx = Math.max(0, chat.length - safeDepth);
+
+    // Never insert after trailing tool results or assistant prefill, and never split assistant(tool_calls) + tool pairs
+    while (idx > 0 && idx <= chat.length) {
+        const prev = chat[idx - 1];
+        const curr = chat[idx];
+        const isAfterTrailingToolOrPrefill = idx === chat.length && (prev?.role === 'tool' || prev?.role === 'assistant');
+        const splitsToolPair =
+            (curr?.role === 'tool' && (prev?.role === 'assistant' || prev?.role === 'tool')) ||
+            (prev?.role === 'assistant' && Array.isArray(prev?.tool_calls) && prev.tool_calls.length > 0);
+        if (isAfterTrailingToolOrPrefill || splitsToolPair) {
+            idx -= 1;
+            continue;
+        }
+        break;
+    }
+
+    chat.splice(idx, 0, { role: role || 'system', content: text });
+    return { injected: true, index: idx, reason: 'injected' };
+}
+

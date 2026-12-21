@@ -16,7 +16,7 @@
         <div class="cig-win-title">
             <span class="cig-logo-dot"><i class="fa-solid fa-paintbrush"></i></span>
             <span>生图助手</span>
-            <span class="cig-ver-pill">v1.6.1</span>
+            <span class="cig-ver-pill">v1.6.2</span>
             <span id="cig_win_status_pill" class="cig-status-pill hidden"></span>
         </div>
         <div class="cig-win-controls">
@@ -573,8 +573,8 @@
                         <input id="cig_marker_token" type="text" class="text_pole cig-mono" placeholder="[[CIG_IMAGE]]" />
                     </label>
                     <label class="cig-field">
-                        <span>注入深度 (depth)</span>
-                        <input id="cig_inject_depth" type="number" class="text_pole" min="0" max="10" value="1" />
+                        <span>注入深度 (depth，0=最底部最新位置)</span>
+                        <input id="cig_inject_depth" type="number" class="text_pole" min="0" max="10" value="0" />
                     </label>
                 </div>
 

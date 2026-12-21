@@ -23,6 +23,8 @@ import {
     alignTo64,
     extractContextAroundMarker,
     findImageMarkers,
+    injectMarkerIntoChatMessages,
+    normalizeInjectDepth,
     parseExternalPromptInput,
     parseSize,
     replaceMarkerRange,
@@ -50,7 +52,7 @@ import {
 } from './modules/api.js';
 
 const INJECT_PROMPT_KEY = 'cig_auto_tag_inject';
-const EXT_VERSION = '1.6.1';
+const EXT_VERSION = '1.6.2';
 const FAB_ICON_SVG = `<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18.37 2.63 14 7l-1.59-1.59a2 2 0 0 0-2.82 0L8 7l9 9 1.59-1.59a2 2 0 0 0 0-2.82L17 10l4.37-4.37a2.12 2.12 0 1 0-3-3Z"/><path d="M9 8c-2 3-4 3.5-7 4l8 10c2-1 6-5 6-7"/><path d="M14.5 17.5 4.5 15"/></svg>`;
 
 let initialized = false;
@@ -433,32 +435,43 @@ function attachMediaEntry(message, imageUrl, caption) {
     }
 }
 
+function getActiveMarkerInjectionConfig() {
+    const s = getSettings();
+    const marker = String(s.markerToken || DEFAULT_MARKER_TOKEN).trim() || DEFAULT_MARKER_TOKEN;
+    const rawTpl = String(s.injectTemplate || '').trim();
+    const depth = normalizeInjectDepth(s.injectDepth, 0);
+    const active = Boolean(s.enabled && s.injectPromptToChat && rawTpl);
+    const finalText = active ? rawTpl.replace(/\[\[CIG_IMAGE\]\]/g, marker) : '';
+    return { active, marker, finalText, depth };
+}
+
 /**
  * Sync the unique marker instruction into SillyTavern's prompt injection slot.
  */
 function syncPromptInjection() {
+    const cfg = getActiveMarkerInjectionConfig();
     const ctx = getCtx();
-    if (typeof ctx?.setExtensionPrompt !== 'function') return;
-    const s = getSettings();
-    const marker = String(s.markerToken || DEFAULT_MARKER_TOKEN).trim();
-    const rawTpl = String(s.injectTemplate || '').trim();
+    const inChatType = ctx?.extension_prompt_types?.IN_CHAT ?? 1;
+    const sysRole = ctx?.extension_prompt_roles?.SYSTEM ?? 0;
 
-    if (s.enabled && s.injectPromptToChat && rawTpl) {
-        const finalText = rawTpl.replace(/\[\[CIG_IMAGE\]\]/g, marker);
-        ctx.setExtensionPrompt(
-            INJECT_PROMPT_KEY,
-            finalText,
-            1, // IN_CHAT
-            Math.max(0, Number(s.injectDepth) || 1),
-            false,
-            0, // SYSTEM
-        );
-    } else {
-        ctx.setExtensionPrompt(INJECT_PROMPT_KEY, '', 1, 1, false, 0);
+    if (typeof ctx?.setExtensionPrompt === 'function') {
+        if (cfg.active) {
+            ctx.setExtensionPrompt(
+                INJECT_PROMPT_KEY,
+                cfg.finalText,
+                inChatType,
+                cfg.depth,
+                false,
+                sysRole,
+            );
+        } else {
+            ctx.setExtensionPrompt(INJECT_PROMPT_KEY, '', inChatType, cfg.depth, false, sysRole);
+        }
     }
 
     const hintEl = document.getElementById('cig_st_marker_hint');
-    if (hintEl) hintEl.textContent = marker;
+    if (hintEl) hintEl.textContent = cfg.marker;
+    return cfg;
 }
 
 async function loadPanelHtml() {
@@ -1085,7 +1098,7 @@ function renderSettingsPanels() {
     document.getElementById('cig_auto_detect').checked = Boolean(s.autoDetectTag);
     document.getElementById('cig_auto_include_chars').checked = Boolean(s.autoIncludeCharacterProfiles);
     document.getElementById('cig_marker_token').value = s.markerToken || DEFAULT_MARKER_TOKEN;
-    document.getElementById('cig_inject_depth').value = s.injectDepth ?? 1;
+    document.getElementById('cig_inject_depth').value = normalizeInjectDepth(s.injectDepth, 0);
     document.getElementById('cig_inject_template').value = s.injectTemplate || DEFAULT_INJECT_TEMPLATE;
     document.getElementById('cig_ctx_before').value = s.contextBeforeChars ?? 700;
     document.getElementById('cig_ctx_after').value = s.contextAfterChars ?? 220;
@@ -2892,7 +2905,7 @@ function bindPanelEvents() {
     bindSetting('cig_auto_detect', 'autoDetectTag', Boolean);
     bindSetting('cig_auto_include_chars', 'autoIncludeCharacterProfiles', Boolean);
     bindSetting('cig_marker_token', 'markerToken', v => String(v || DEFAULT_MARKER_TOKEN).trim() || DEFAULT_MARKER_TOKEN, syncPromptInjection);
-    bindSetting('cig_inject_depth', 'injectDepth', v => Math.max(0, Math.min(10, Number(v) || 1)), syncPromptInjection);
+    bindSetting('cig_inject_depth', 'injectDepth', v => normalizeInjectDepth(v, 0), syncPromptInjection);
     bindSetting('cig_inject_template', 'injectTemplate', v => v, syncPromptInjection);
     bindSetting('cig_ctx_before', 'contextBeforeChars', v => Math.max(100, Math.min(3000, Number(v) || 700)));
     bindSetting('cig_ctx_after', 'contextAfterChars', v => Math.max(0, Math.min(1500, Number(v) || 220)));
@@ -2918,7 +2931,7 @@ function bindPanelEvents() {
         const s = getSettings();
         s.markerToken = DEFAULT_MARKER_TOKEN;
         s.injectTemplate = DEFAULT_INJECT_TEMPLATE;
-        s.injectDepth = 1;
+        s.injectDepth = 0;
         saveSettings();
         renderSettingsPanels();
         syncPromptInjection();
@@ -3332,6 +3345,15 @@ async function init() {
         const { eventSource, event_types } = ctx || {};
         if (eventSource && event_types) {
             safeRun('bindEvents', () => {
+                const registerLast = (evt, fn) => {
+                    if (!evt) return;
+                    if (typeof eventSource.makeLast === 'function') {
+                        eventSource.makeLast(evt, fn);
+                    } else {
+                        eventSource.on(evt, fn);
+                    }
+                };
+
                 if (event_types.CHAT_CHANGED) {
                     eventSource.on(event_types.CHAT_CHANGED, () => {
                         setTimeout(() => {
@@ -3340,6 +3362,38 @@ async function init() {
                             safeRun('updateCharAutoStatus', updateCharAutoStatus);
                             autoMaintainCharacterFromCard({ silentIfUnconfigured: true }).catch(() => {});
                         }, 250);
+                    });
+                }
+
+                // Refresh setExtensionPrompt right before every generation so custom presets / chat switches never lose it
+                for (const preGenEvt of [event_types.GENERATION_STARTED, event_types.GENERATE_BEFORE_COMBINE_PROMPTS]) {
+                    if (preGenEvt) {
+                        eventSource.on(preGenEvt, () => {
+                            safeRun('syncPromptInjection', syncPromptInjection);
+                        });
+                    }
+                }
+
+                // Guaranteed Chat Completion fallback: runs last after Prompt Manager & other extensions (e.g. TRANS-AM)
+                if (event_types.CHAT_COMPLETION_PROMPT_READY) {
+                    registerLast(event_types.CHAT_COMPLETION_PROMPT_READY, eventData => {
+                        try {
+                            if (!eventData || !Array.isArray(eventData.chat)) return;
+                            if (eventData.type === 'quiet' || eventData.quiet) return;
+                            const cfg = getActiveMarkerInjectionConfig();
+                            if (!cfg.active || !cfg.finalText) return;
+                            const res = injectMarkerIntoChatMessages(eventData.chat, {
+                                marker: cfg.marker,
+                                promptText: cfg.finalText,
+                                depth: cfg.depth,
+                                role: 'system',
+                            });
+                            if (res.injected) {
+                                console.info(`[CustomImageGen] 已通过 CHAT_COMPLETION_PROMPT_READY 补注入配图标记指令 (index=${res.index}, depth=${cfg.depth})`);
+                            }
+                        } catch (err) {
+                            console.warn('[CustomImageGen] CHAT_COMPLETION_PROMPT_READY 注入失败：', err);
+                        }
                     });
                 }
                 if (event_types.MESSAGE_RECEIVED) {

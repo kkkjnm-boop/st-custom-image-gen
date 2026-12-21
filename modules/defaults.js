@@ -36,8 +36,9 @@ export const DEFAULT_INJECT_TEMPLATE = [
     '当正文中出现画面感强、适合配图的关键场景、动作或氛围转折时，请在该段落之后单独一行插入独特标记 [[CIG_IMAGE]]（可在冒号后附简短中文焦点提示，例如 [[CIG_IMAGE: 雨夜便利店门口回头看]]）。',
     '要求：',
     '1. 标记必须原样输出，不要加代码块、引号或额外解释。',
-    '2. 每条回复最多插入 1~2 处最值得画的画面；纯对话或过渡内容不必强行插入。',
-    '3. 不要自己撰写英文生图提示词，只需在正文合适位置留下标记。',
+    '2. 若当前预设使用正文标签（如 <ta_zh> 等），请直接插入正文段落之间（正文标签内部），不要放在思考规划、状态栏、JSON 或变量更新块内。',
+    '3. 每条回复最多插入 1~2 处最值得画的画面；纯对话或过渡内容不必强行插入。',
+    '4. 不要自己撰写英文生图提示词，只需在正文合适位置留下标记。',
 ].join('\n');
 
 export const DEFAULT_PROMPT_API = Object.freeze({
@@ -422,7 +423,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
     history: [],
     // Main AI marker injection & automatic pipeline
     injectPromptToChat: true,
-    injectDepth: 1,
+    injectDepth: 0,
     markerToken: DEFAULT_MARKER_TOKEN,
     injectTemplate: DEFAULT_INJECT_TEMPLATE,
     autoDetectTag: true,
