@@ -8,7 +8,7 @@
     "css": "style.css",
     "author": "Custom",
     "version": "1.0.0",
-    "homePage": "https://github.com/",
+    "homePage": "https://github.com/kkkjnm-boop/st-custom-image-gen",
     "auto_update": false,
     "minimum_client_version": "1.12.0",
     "hooks": {
