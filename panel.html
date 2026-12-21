@@ -16,7 +16,7 @@
         <div class="cig-win-title">
             <span class="cig-logo-dot"><i class="fa-solid fa-paintbrush"></i></span>
             <span>生图助手</span>
-            <span class="cig-hint" style="font-weight:400;opacity:0.65;">v1.3.0</span>
+            <span class="cig-hint" style="font-weight:400;opacity:0.65;">v1.4.0</span>
             <span id="cig_win_status_pill" class="cig-status-pill hidden"></span>
         </div>
         <div class="cig-win-controls">
@@ -103,32 +103,30 @@
             </label>
 
             <label class="cig-field">
-                <span>负面提示词</span>
-                <textarea id="cig_st_neg" class="text_pole textarea_compact" rows="2" placeholder="可选：nsfw, worst quality, bad anatomy, watermark, jpeg artifact"></textarea>
+                <span>负面提示词（Latent.moe 固定 CFG 1 会忽略，仅作记录；请直接用正向语言描述想要看到的画面）</span>
+                <textarea id="cig_st_neg" class="text_pole textarea_compact" rows="2" placeholder="可选（Latent.moe 当前忽略负面词）"></textarea>
             </label>
 
             <div class="cig-grid-3">
                 <label class="cig-field">
                     <span>宽度 (W)</span>
-                    <input id="cig_st_w" type="number" class="text_pole" step="16" min="64" value="1024" />
+                    <input id="cig_st_w" type="number" class="text_pole" step="64" min="64" value="928" />
                 </label>
                 <label class="cig-field">
                     <span>高度 (H)</span>
-                    <input id="cig_st_h" type="number" class="text_pole" step="16" min="64" value="1024" />
+                    <input id="cig_st_h" type="number" class="text_pole" step="64" min="64" value="1536" />
                 </label>
                 <label class="cig-field">
-                    <span>张数 (n)</span>
-                    <input id="cig_st_n" type="number" class="text_pole" min="1" max="4" value="1" />
+                    <span>张数 (固定 1)</span>
+                    <input id="cig_st_n" type="number" class="text_pole" min="1" max="1" value="1" readonly title="Latent.moe 单账号并发限制为 1" />
                 </label>
             </div>
 
             <div class="cig-row cig-row-between cig-row-wrap">
                 <div class="cig-row cig-row-wrap">
-                    <button type="button" class="menu_button cig-btn-sm" data-st-size="1024x1024">1:1</button>
-                    <button type="button" class="menu_button cig-btn-sm" data-st-size="832x1216">2:3</button>
-                    <button type="button" class="menu_button cig-btn-sm" data-st-size="1216x832">3:2</button>
-                    <button type="button" class="menu_button cig-btn-sm" data-st-size="1536x1024">1536×1024</button>
-                    <button type="button" class="menu_button cig-btn-sm" data-st-size="1344x768">16:9</button>
+                    <button type="button" class="menu_button cig-btn-sm" data-st-size="928x1536">竖图 928×1536</button>
+                    <button type="button" class="menu_button cig-btn-sm" data-st-size="1024x1024">方图 1024×1024</button>
+                    <button type="button" class="menu_button cig-btn-sm" data-st-size="1536x928">横图 1536×928</button>
                 </div>
                 <label class="checkbox_label" for="cig_st_affix">
                     <input id="cig_st_affix" type="checkbox" checked />
@@ -560,11 +558,11 @@
                 </div>
             </div>
 
-            <!-- Subtab 3: 生图 API -->
+            <!-- Subtab 3: 生图 API（当前专注兼容 Latent.moe） -->
             <div class="cig-subtab-panel" data-subpanel="image_api">
                 <div class="cig-row">
                     <select id="cig_api_profile_select" class="text_pole flex1"></select>
-                    <button id="cig_api_add" type="button" class="menu_button menu_button_icon" title="新建 API 配置">
+                    <button id="cig_api_add" type="button" class="menu_button menu_button_icon" title="新建 Latent.moe 配置">
                         <i class="fa-solid fa-plus"></i>
                     </button>
                     <button id="cig_api_dup" type="button" class="menu_button menu_button_icon" title="复制配置">
@@ -578,191 +576,124 @@
                     </button>
                 </div>
 
-                <div class="cig-row cig-row-between cig-row-wrap">
-                    <span class="cig-hint">支持 OpenAI / MOSS-Image、SD WebUI、<b>NovelAI</b> 与自定义 JSON</span>
-                    <button id="cig_api_add_novelai" type="button" class="menu_button cig-btn-sm" title="一键新建一份 NovelAI V4.5 / V5 / V3 预设配置">
-                        <i class="fa-solid fa-plus"></i> 快捷添加 NovelAI
-                    </button>
-                </div>
-
-                <label class="cig-field">
-                    <span>协议类型</span>
-                    <select id="cig_api_type" class="text_pole">
-                        <option value="openai">OpenAI 兼容（MOSS-Image MOSI API / SiliconFlow / 中转站）</option>
-                        <option value="sdwebui">SD WebUI / Forge（/sdapi/v1/txt2img）</option>
-                        <option value="novelai">NovelAI（V3 / V4 / V4.5 / V5，ZIP 自动解包）</option>
-                        <option value="custom">自定义 JSON 请求模板</option>
-                    </select>
-                </label>
-
-                <label class="cig-field">
-                    <span>请求地址（Base URL 或完整 Endpoint）</span>
-                    <input id="cig_api_url" type="text" class="text_pole" placeholder="https://api.mosi.ai/v1/images/generations" />
-                </label>
-
-                <div class="cig-field">
-                    <span id="cig_api_key_label">API Key</span>
-                    <div class="cig-row">
-                        <input id="cig_api_key" type="password" class="text_pole flex1" placeholder="sk-... 或 NovelAI pst-..." autocomplete="off" />
-                        <button id="cig_api_key_toggle" type="button" class="menu_button menu_button_icon" title="显示/隐藏 Key">
-                            <i class="fa-solid fa-eye"></i>
+                <div class="cig-subbox cig-compact-box">
+                    <div class="cig-row cig-row-between cig-row-wrap">
+                        <span class="cig-hint">当前版本专注兼容 <b>Latent.moe（NovelAI 兼容协议）</b>，原生支持跨域直连（免 CORS 代理）与 ZIP 自动解包。</span>
+                        <button id="cig_api_add_novelai" type="button" class="menu_button cig-btn-sm" title="恢复或新建一份默认 Latent.moe 配置">
+                            <i class="fa-solid fa-rotate-right"></i> 重置为默认端点
                         </button>
                     </div>
                 </div>
 
+                <label class="cig-field hidden">
+                    <span>协议类型</span>
+                    <select id="cig_api_type" class="text_pole">
+                        <option value="novelai">Latent.moe（NovelAI 兼容，ZIP 自动解包）</option>
+                    </select>
+                </label>
+
+                <label class="cig-field">
+                    <span>请求地址（默认 https://latent.moe/api/novelai）</span>
+                    <input id="cig_api_url" type="text" class="text_pole" placeholder="https://latent.moe/api/novelai" />
+                </label>
+
+                <div class="cig-field">
+                    <span id="cig_api_key_label">Latent.moe API Key (lat_sk_...)</span>
+                    <div class="cig-row">
+                        <input id="cig_api_key" type="password" class="text_pole flex1" placeholder="lat_sk_..." autocomplete="off" />
+                        <button id="cig_api_key_toggle" type="button" class="menu_button menu_button_icon" title="显示/隐藏 Key">
+                            <i class="fa-solid fa-eye"></i>
+                        </button>
+                    </div>
+                    <span class="cig-hint">密钥仅保存在你本地酒馆设置中，导出备份时会自动清空。</span>
+                </div>
+
                 <div class="cig-grid-2">
                     <label class="cig-field">
-                        <span>模型名称 (model)</span>
-                        <input id="cig_api_model" type="text" class="text_pole" list="cig_api_model_list" placeholder="moss-image-sft-1.0" />
+                        <span>协议兼容模型名（可选）</span>
+                        <input id="cig_api_model" type="text" class="text_pole" list="cig_api_model_list" placeholder="nai-diffusion-4-5-full" />
                         <datalist id="cig_api_model_list">
-                            <option value="moss-image-sft-1.0"></option>
                             <option value="nai-diffusion-4-5-full"></option>
                             <option value="nai-diffusion-4-5-curated"></option>
                             <option value="nai-diffusion-5-full"></option>
                             <option value="nai-diffusion-4-full"></option>
-                            <option value="nai-diffusion-4-curated-preview"></option>
                             <option value="nai-diffusion-3"></option>
-                            <option value="nai-diffusion-furry-3"></option>
-                        </datalist>
-                    </label>
-                    <label class="cig-field">
-                        <span>返回格式</span>
-                        <select id="cig_api_response_format" class="text_pole">
-                            <option value="b64_json">b64_json（推荐，易持久化）</option>
-                            <option value="url">url（外链地址）</option>
-                            <option value="">不传该字段</option>
-                        </select>
-                    </label>
-                </div>
-
-                <div id="cig_novelai_block" class="cig-subbox hidden">
-                    <div class="cig-subbox-title"><i class="fa-solid fa-sparkles"></i> NovelAI 专属参数</div>
-                    <div class="cig-grid-2">
-                        <label class="cig-field">
-                            <span>噪声调度 (noise_schedule)</span>
-                            <select id="cig_nai_noise_schedule" class="text_pole">
-                                <option value="karras">karras（推荐）</option>
-                                <option value="native">native</option>
-                                <option value="exponential">exponential</option>
-                                <option value="polyexponential">polyexponential</option>
-                            </select>
-                        </label>
-                        <label class="cig-field">
-                            <span>UC 预设 (ucPreset)</span>
-                            <select id="cig_nai_uc_preset" class="text_pole">
-                                <option value="3">3 - None（仅用自身负面词）</option>
-                                <option value="0">0 - Heavy</option>
-                                <option value="1">1 - Light</option>
-                                <option value="2">2 - Human Focus</option>
-                            </select>
-                        </label>
-                    </div>
-                    <div class="cig-row cig-row-wrap">
-                        <label class="checkbox_label" for="cig_nai_quality_toggle">
-                            <input id="cig_nai_quality_toggle" type="checkbox" />
-                            <span>附加官方质量词 (qualityToggle)</span>
-                        </label>
-                        <label class="checkbox_label" for="cig_nai_sm">
-                            <input id="cig_nai_sm" type="checkbox" />
-                            <span>SMEA（仅 V3）</span>
-                        </label>
-                        <label class="checkbox_label" for="cig_nai_sm_dyn">
-                            <input id="cig_nai_sm_dyn" type="checkbox" />
-                            <span>SMEA DYN（仅 V3）</span>
-                        </label>
-                    </div>
-                    <div class="cig-hint">
-                        尺寸自动对齐为 64 倍数；Opus 免费档需 ≤ 1048576 像素（如 832×1216）、steps ≤ 28、n=1。若浏览器跨域拦截 <code>image.novelai.net</code>，请勾选下方 <b>经由酒馆 CORS 代理请求 (/proxy/)</b>。
-                    </div>
-                </div>
-
-                <div class="cig-grid-3">
-                    <label class="cig-field">
-                        <span>宽度 (W)</span>
-                        <input id="cig_api_width" type="number" class="text_pole" min="64" step="16" value="1024" />
-                    </label>
-                    <label class="cig-field">
-                        <span>高度 (H)</span>
-                        <input id="cig_api_height" type="number" class="text_pole" min="64" step="16" value="1024" />
-                    </label>
-                    <label class="cig-field">
-                        <span>张数 (n)</span>
-                        <input id="cig_api_n" type="number" class="text_pole" min="1" max="8" value="1" />
-                    </label>
-                </div>
-
-                <div class="cig-grid-3">
-                    <label class="cig-field">
-                        <span>步数 (steps)</span>
-                        <input id="cig_api_steps" type="number" class="text_pole" min="1" max="150" value="50" />
-                    </label>
-                    <label class="cig-field">
-                        <span>CFG</span>
-                        <input id="cig_api_cfg" type="number" class="text_pole" min="0" max="30" step="0.5" value="3" />
-                    </label>
-                    <label class="cig-field">
-                        <span>Seed (-1 随机)</span>
-                        <input id="cig_api_seed" type="number" class="text_pole" value="-1" />
-                    </label>
-                </div>
-
-                <div class="cig-grid-2">
-                    <label class="cig-field">
-                        <span>采样器 (sampler)</span>
-                        <input id="cig_api_sampler" type="text" class="text_pole" list="cig_api_sampler_list" placeholder="Euler / k_euler_ancestral" />
-                        <datalist id="cig_api_sampler_list">
-                            <option value="k_euler_ancestral"></option>
-                            <option value="k_euler"></option>
-                            <option value="k_dpmpp_2s_ancestral"></option>
-                            <option value="k_dpmpp_2m"></option>
-                            <option value="k_dpmpp_2m_sde"></option>
-                            <option value="k_dpmpp_sde"></option>
-                            <option value="ddim_v3"></option>
-                            <option value="Euler"></option>
-                            <option value="Euler a"></option>
                         </datalist>
                     </label>
                     <label class="cig-field">
                         <span>超时时间 (秒)</span>
-                        <input id="cig_api_timeout" type="number" class="text_pole" min="10" max="600" value="120" />
+                        <input id="cig_api_timeout" type="number" class="text_pole" min="15" max="300" value="120" />
                     </label>
+                </div>
+
+                <div id="cig_novelai_block" class="cig-subbox">
+                    <div class="cig-subbox-title"><i class="fa-solid fa-sparkles"></i> Latent.moe 原生参数说明</div>
+                    <div class="cig-grid-3">
+                        <label class="cig-field">
+                            <span>默认宽度 (W)</span>
+                            <input id="cig_api_width" type="number" class="text_pole" min="64" step="64" value="928" />
+                        </label>
+                        <label class="cig-field">
+                            <span>默认高度 (H)</span>
+                            <input id="cig_api_height" type="number" class="text_pole" min="64" step="64" value="1536" />
+                        </label>
+                        <label class="cig-field">
+                            <span>步数 (4–8)</span>
+                            <input id="cig_api_steps" type="number" class="text_pole" min="4" max="8" value="4" />
+                        </label>
+                    </div>
+                    <div class="cig-row cig-row-wrap">
+                        <button type="button" class="menu_button cig-btn-sm" data-api-size="928x1536">竖图 928×1536</button>
+                        <button type="button" class="menu_button cig-btn-sm" data-api-size="1024x1024">方图 1024×1024</button>
+                        <button type="button" class="menu_button cig-btn-sm" data-api-size="1536x928">横图 1536×928</button>
+                    </div>
+                    <div class="cig-hint">
+                        底层为 MOSS-Image：支持三种原生尺寸（竖图 <code>928×1536</code> / 方图 <code>1024×1024</code> / 横图 <code>1536×928</code>），<code>steps</code> 范围 <b>4–8</b>（超出 8 会被服务端回落到 4），固定 <code>CFG 1</code> / <code>Euler</code> / <code>n=1</code>，提示词上限 <b>2000 字符</b>，英文自然语言效果最佳。
+                    </div>
+                </div>
+
+                <!-- 保留隐藏兼容字段以防旧脚本引用 -->
+                <div class="hidden">
+                    <select id="cig_api_response_format"><option value="b64_json">b64_json</option></select>
+                    <input id="cig_api_n" type="number" value="1" />
+                    <input id="cig_api_cfg" type="number" value="1" />
+                    <input id="cig_api_seed" type="number" value="-1" />
+                    <input id="cig_api_sampler" type="text" value="euler" />
+                    <select id="cig_nai_noise_schedule"><option value="karras">karras</option></select>
+                    <select id="cig_nai_uc_preset"><option value="3">3</option></select>
+                    <input id="cig_nai_quality_toggle" type="checkbox" />
+                    <input id="cig_nai_sm" type="checkbox" />
+                    <input id="cig_nai_sm_dyn" type="checkbox" />
+                </div>
+
+                <div class="cig-grid-2">
+                    <label class="cig-field">
+                        <span>固定/随机种子 (-1 随机)</span>
+                        <input id="cig_api_seed_visible" type="number" class="text_pole" value="-1" />
+                    </label>
+                    <div class="cig-field" style="justify-content:flex-end;">
+                        <label class="checkbox_label" for="cig_api_proxy" title="Latent.moe 原生支持跨域直连，一般无需勾选">
+                            <input id="cig_api_proxy" type="checkbox" />
+                            <span>强制走酒馆 CORS 代理 (/proxy/)</span>
+                        </label>
+                    </div>
                 </div>
 
                 <div id="cig_custom_protocol_block" class="cig-subbox hidden">
-                    <div class="cig-grid-2">
-                        <label class="cig-field">
-                            <span>HTTP 方法</span>
-                            <select id="cig_api_method" class="text_pole">
-                                <option value="POST">POST</option>
-                                <option value="PUT">PUT</option>
-                            </select>
-                        </label>
-                        <label class="cig-field">
-                            <span>响应图片路径（支持 || 回退）</span>
-                            <input id="cig_api_response_path" type="text" class="text_pole" placeholder="data[0].b64_json || data[0].url" />
-                        </label>
-                    </div>
-                    <label class="cig-field">
-                        <span>自定义 Headers JSON</span>
-                        <textarea id="cig_api_headers_json" class="text_pole textarea_compact" rows="2" placeholder='{"X-Custom": "value"}'></textarea>
-                    </label>
-                    <label class="cig-field">
-                        <span>请求体 JSON 模板</span>
-                        <textarea id="cig_api_body_template" class="text_pole textarea_compact cig-mono" rows="5"></textarea>
-                    </label>
+                    <select id="cig_api_method"><option value="POST">POST</option></select>
+                    <input id="cig_api_response_path" type="text" value="" />
+                    <textarea id="cig_api_headers_json" rows="1">{}</textarea>
+                    <textarea id="cig_api_body_template" rows="1">{}</textarea>
                 </div>
 
                 <label class="cig-field">
-                    <span>额外请求参数 JSON（合并到请求体）</span>
+                    <span>额外请求参数 JSON（可选，高级）</span>
                     <textarea id="cig_api_extra_json" class="text_pole textarea_compact cig-mono" rows="2" placeholder='{}'></textarea>
                 </label>
 
                 <div class="cig-row cig-row-between cig-row-wrap">
-                    <label class="checkbox_label" for="cig_api_proxy">
-                        <input id="cig_api_proxy" type="checkbox" />
-                        <span>经由酒馆 CORS 代理请求 (/proxy/)</span>
-                    </label>
-                    <button id="cig_api_test_btn" type="button" class="menu_button cig-btn-sm">
+                    <span class="cig-hint">状态码提示：401 密钥无效 · 402 周配额耗尽 · 429 并发已满 · 504 后台仍可能完成</span>
+                    <button id="cig_api_test_btn" type="button" class="menu_button cig-btn-sm cig-btn-primary">
                         <i class="fa-solid fa-flask"></i> 测试生图
                     </button>
                 </div>

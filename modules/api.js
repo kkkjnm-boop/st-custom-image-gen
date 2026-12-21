@@ -1,9 +1,13 @@
-import { API_TYPES, PROMPT_API_MODES } from './defaults.js';
 import {
-    alignTo16,
+    API_TYPES,
+    LATENT_MAX_PROMPT_CHARS,
+    LATENT_NOVELAI_ENDPOINT,
+    LATENT_RESOLUTIONS,
+    PROMPT_API_MODES,
+} from './defaults.js';
+import {
     alignTo64,
     extractByPath,
-    interpolateJsonTree,
     looksLikeJson,
     parseOptionalJsonObject,
 } from './parsers.js';
@@ -43,29 +47,60 @@ export function buildFinalPrompt(userPrompt, preset = null, options = {}) {
  * @param {string} type
  * @returns {string}
  */
-export function resolveEndpointUrl(rawUrl, type) {
+/**
+ * Normalize dimensions to Latent.moe's three supported native aspect ratios:
+ * - square: 1024x1024
+ * - portrait: 928x1536
+ * - landscape: 1536x928
+ * @param {number|string} width
+ * @param {number|string} height
+ * @returns {{ width: number, height: number, preset: 'square'|'portrait'|'landscape' }}
+ */
+export function normalizeLatentDimensions(width, height) {
+    const w = Math.max(64, Number(width) || LATENT_RESOLUTIONS.portrait.width);
+    const h = Math.max(64, Number(height) || LATENT_RESOLUTIONS.portrait.height);
+    const ratio = w / h;
+    if (ratio > 1.15) {
+        return { width: LATENT_RESOLUTIONS.landscape.width, height: LATENT_RESOLUTIONS.landscape.height, preset: 'landscape' };
+    }
+    if (ratio < 0.87) {
+        return { width: LATENT_RESOLUTIONS.portrait.width, height: LATENT_RESOLUTIONS.portrait.height, preset: 'portrait' };
+    }
+    return { width: LATENT_RESOLUTIONS.square.width, height: LATENT_RESOLUTIONS.square.height, preset: 'square' };
+}
+
+/**
+ * Clamp prompt length to Latent.moe's 2000-character limit.
+ * @param {string} prompt
+ * @returns {{ prompt: string, truncated: boolean }}
+ */
+export function clampLatentPrompt(prompt) {
+    const clean = String(prompt || '').trim();
+    if (clean.length <= LATENT_MAX_PROMPT_CHARS) {
+        return { prompt: clean, truncated: false };
+    }
+    return { prompt: clean.slice(0, LATENT_MAX_PROMPT_CHARS).trimEnd(), truncated: true };
+}
+
+/**
+ * Resolve Latent.moe NovelAI-compatible endpoint URL.
+ * Currently only https://latent.moe/api/novelai is supported.
+ * @param {string} rawUrl
+ * @param {string} _type
+ * @returns {string}
+ */
+export function resolveEndpointUrl(rawUrl, _type = API_TYPES.NOVELAI) {
     const trimmed = String(rawUrl || '').trim().replace(/\/+$/, '');
     if (!trimmed) {
-        throw new Error('请先在 API 配置中填写请求地址（Base URL / Endpoint）');
+        return LATENT_NOVELAI_ENDPOINT;
     }
-    if (type === API_TYPES.OPENAI) {
-        if (/\/images\/generations$/i.test(trimmed)) return trimmed;
-        if (/\/v1$/i.test(trimmed)) return `${trimmed}/images/generations`;
-        return `${trimmed}/v1/images/generations`;
+    if (/^https?:\/\/latent\.moe(?:\/api\/novelai(?:\/ai\/generate-image)?)?$/i.test(trimmed)) {
+        return LATENT_NOVELAI_ENDPOINT;
     }
-    if (type === API_TYPES.SD_WEBUI) {
-        if (/\/sdapi\/v1\/txt2img$/i.test(trimmed)) return trimmed;
-        return `${trimmed}/sdapi/v1/txt2img`;
+    if (/\/ai\/generate-image$/i.test(trimmed)) {
+        return trimmed;
     }
-    if (type === API_TYPES.NOVELAI) {
-        // Legacy api.novelai.net rejects newer models (V4.5/V5); redirect bare/official endpoint to image.novelai.net
-        if (/^https?:\/\/api\.novelai\.net(?:\/ai\/generate-image)?$/i.test(trimmed)) {
-            return 'https://image.novelai.net/ai/generate-image';
-        }
-        if (/\/ai\/generate-image$/i.test(trimmed)) return trimmed;
-        return `${trimmed}/ai/generate-image`;
-    }
-    return trimmed;
+    return `${trimmed}/ai/generate-image`;
 }
 
 /**
@@ -82,39 +117,53 @@ export function detectNovelAIModelInfo(model) {
 }
 
 /**
- * Format user-friendly error messages for NovelAI HTTP status codes.
+ * Check if a URL targets Latent.moe's NovelAI compatibility layer.
+ * @param {string} url
+ * @returns {boolean}
+ */
+export function isLatentNovelAIUrl(url) {
+    return /^https?:\/\/latent\.moe\/api\/novelai(?:\/|$)/i.test(String(url || '').trim());
+}
+
+/**
+ * Format user-friendly error messages for Latent.moe / NovelAI HTTP status codes.
  * @param {number} status
  * @param {string} detail
  * @returns {string}
  */
 function formatNovelAIError(status, detail = '') {
     const suffix = detail ? `（${detail.slice(0, 260)}）` : '';
+    if (status === 400) {
+        return `Latent.moe HTTP 400：请求体无效或提示词为空${suffix}`;
+    }
     if (status === 401) {
-        return `NovelAI HTTP 401：Token 无效或已过期，请检查 Persistent API Token (pst-...)${suffix}`;
+        return `Latent.moe HTTP 401：API Key 无效、缺失或已吊销，请检查 lat_sk_... 密钥${suffix}`;
     }
     if (status === 402) {
-        return `NovelAI HTTP 402：Anlas 余额不足。Opus 免费档要求分辨率 ≤ 1048576 像素、steps ≤ 28、张数 n = 1${suffix}`;
+        return `Latent.moe HTTP 402：本周生成配额已用完，请等待配额重置${suffix}`;
     }
     if (status === 403) {
-        return `NovelAI HTTP 403：账号无权访问该模型或请求被拒绝${suffix}`;
+        return `Latent.moe HTTP 403：无权访问该接口或请求被拒绝${suffix}`;
     }
     if (status === 429) {
-        return `NovelAI HTTP 429：请求过于频繁，请稍后手动重试（插件不会自动重试）${suffix}`;
+        return `Latent.moe HTTP 429：已有生图任务正在运行或队列已满（单账号仅支持并发 1 个任务，请稍后手动重试）${suffix}`;
+    }
+    if (status === 504) {
+        return `Latent.moe HTTP 504：等待超时。该任务仍可能在后台完成并保存在你的 Latent 图库中，请勿立即重试以免重复消耗配额${suffix}`;
     }
     if (status === 500) {
-        return `NovelAI HTTP 500：服务端内部错误，请检查模型名与参数${suffix}`;
+        return `Latent.moe HTTP 500：服务端内部错误，请稍后重试${suffix}`;
     }
-    return `NovelAI HTTP ${status}${suffix || ': 请求失败'}`;
+    return `Latent.moe HTTP ${status}${suffix || ': 请求失败'}`;
 }
 
 /**
- * Build request URL, headers, and body for an image generation call.
- * Exported separately so it can be unit-tested cleanly.
+ * Build request URL, headers, and body for Latent.moe NovelAI-compatible image generation.
  * @param {object} params
- * @returns {{ url: string, method: string, headers: Record<string, string>, body: object }}
+ * @returns {{ url: string, method: string, headers: Record<string, string>, body: object, meta: { width: number, height: number, steps: number, promptTruncated: boolean } }}
  */
 export function buildImageRequest({
-    profile,
+    profile = {},
     prompt,
     negativePrompt = '',
     width,
@@ -123,29 +172,40 @@ export function buildImageRequest({
     cfg,
     sampler,
     seed,
-    n,
     extraParamsJson,
 }) {
-    const type = profile.type || API_TYPES.OPENAI;
-    const url = resolveEndpointUrl(profile.baseUrl, type);
-    const finalW = type === API_TYPES.NOVELAI
-        ? alignTo64(width ?? profile.width, 832)
-        : alignTo16(width ?? profile.width, 1024);
-    const finalH = type === API_TYPES.NOVELAI
-        ? alignTo64(height ?? profile.height, 1216)
-        : alignTo16(height ?? profile.height, 1024);
-    const size = `${finalW}x${finalH}`;
-    const finalSteps = Number.isFinite(Number(steps ?? profile.steps)) ? Number(steps ?? profile.steps) : undefined;
-    const finalCfg = Number.isFinite(Number(cfg ?? profile.cfg)) ? Number(cfg ?? profile.cfg) : undefined;
+    const url = resolveEndpointUrl(profile.baseUrl || LATENT_NOVELAI_ENDPOINT, API_TYPES.NOVELAI);
+    const latentMode = isLatentNovelAIUrl(url);
+    const dim = latentMode
+        ? normalizeLatentDimensions(width ?? profile.width, height ?? profile.height)
+        : {
+            width: alignTo64(width ?? profile.width, LATENT_RESOLUTIONS.portrait.width),
+            height: alignTo64(height ?? profile.height, LATENT_RESOLUTIONS.portrait.height),
+            preset: 'custom',
+        };
+    const { prompt: safePrompt, truncated: promptTruncated } = clampLatentPrompt(prompt);
+    if (!safePrompt) {
+        throw new Error('提示词不能为空');
+    }
+
+    const rawSteps = Number(steps ?? profile.steps);
+    const finalSteps = latentMode
+        ? Math.max(4, Math.min(8, Number.isFinite(rawSteps) ? Math.round(rawSteps) : 4))
+        : Math.max(1, Math.min(50, Number.isFinite(rawSteps) ? Math.round(rawSteps) : 28));
+    const finalCfg = latentMode ? 1 : (Number.isFinite(Number(cfg ?? profile.cfg)) ? Number(cfg ?? profile.cfg) : 5.0);
     const finalSeed = Number.isFinite(Number(seed ?? profile.seed)) ? Number(seed ?? profile.seed) : -1;
-    const finalN = Math.max(1, Math.min(8, Number(n ?? profile.n) || 1));
-    const finalSampler = String(sampler ?? profile.sampler ?? '').trim();
+    const resolvedSeed = finalSeed >= 0
+        ? (Math.floor(finalSeed) >>> 0)
+        : Math.floor(Math.random() * 4294967295);
+    const finalSampler = latentMode ? 'euler' : (String(sampler ?? profile.sampler ?? 'k_euler_ancestral').trim() || 'k_euler_ancestral');
+
     const extraParams = parseOptionalJsonObject(extraParamsJson ?? profile.extraParamsJson ?? '{}', '额外参数 JSON');
     const customHeaders = parseOptionalJsonObject(profile.headersJson || '{}', '自定义 Headers JSON');
 
     /** @type {Record<string, string>} */
     const headers = {
         'Content-Type': 'application/json',
+        Accept: 'application/x-zip-compressed, application/octet-stream, image/png, */*',
         ...Object.fromEntries(Object.entries(customHeaders).map(([k, v]) => [k, String(v)])),
     };
 
@@ -154,134 +214,94 @@ export function buildImageRequest({
         headers.Authorization = `Bearer ${apiKey}`;
     }
 
-    let body;
-    let method = (profile.method || 'POST').toUpperCase();
+    const model = String(extraParams.model || profile.model || 'nai-diffusion-4-5-full').trim();
+    const { isV3, paramsVersion } = detectNovelAIModelInfo(model);
+    const noiseSchedule = String(profile.noiseSchedule || 'karras').trim() || 'karras';
+    const ucPreset = Number.isFinite(Number(profile.ucPreset)) ? Number(profile.ucPreset) : 3;
+    const qualityToggle = Boolean(profile.qualityToggle);
+    const sm = isV3 ? Boolean(profile.sm) : false;
+    const smDyn = isV3 ? Boolean(profile.smDyn) : false;
 
-    if (type === API_TYPES.OPENAI) {
-        body = {
-            ...(profile.model ? { model: profile.model } : {}),
-            prompt,
-            size,
-            n: finalN,
-            ...(profile.responseFormat ? { response_format: profile.responseFormat } : {}),
-            ...(negativePrompt ? { negative_prompt: negativePrompt } : {}),
-            ...extraParams,
+    const { input: extraInput, model: _extraModel, action: extraAction, parameters: extraNestedParams, ...restExtra } = extraParams;
+
+    const parameters = {
+        params_version: paramsVersion,
+        width: dim.width,
+        height: dim.height,
+        scale: finalCfg,
+        sampler: finalSampler,
+        steps: finalSteps,
+        n_samples: 1,
+        ucPreset,
+        qualityToggle,
+        sm,
+        sm_dyn: smDyn,
+        dynamic_thresholding: false,
+        controlnet_strength: 1,
+        legacy: false,
+        add_original_image: false,
+        cfg_rescale: 0,
+        noise_schedule: noiseSchedule,
+        legacy_v3_extend: false,
+        seed: resolvedSeed,
+        extra_noise_seed: resolvedSeed,
+        uncond_scale: 1,
+        negative_prompt: negativePrompt,
+        prompt: safePrompt,
+        reference_image_multiple: [],
+        reference_information_extracted_multiple: [],
+        reference_strength_multiple: [],
+    };
+
+    if (!isV3) {
+        parameters.v4_prompt = {
+            use_coords: false,
+            use_order: false,
+            caption: {
+                base_caption: safePrompt,
+                char_captions: [],
+            },
         };
-        method = 'POST';
-    } else if (type === API_TYPES.SD_WEBUI) {
-        body = {
-            prompt,
-            negative_prompt: negativePrompt,
-            width: finalW,
-            height: finalH,
-            ...(finalSteps !== undefined ? { steps: finalSteps } : {}),
-            ...(finalCfg !== undefined ? { cfg_scale: finalCfg } : {}),
-            ...(finalSampler ? { sampler_name: finalSampler } : {}),
-            seed: finalSeed,
-            batch_size: finalN,
-            ...extraParams,
-        };
-        method = 'POST';
-    } else if (type === API_TYPES.NOVELAI) {
-        if (!Object.keys(headers).some(k => k.toLowerCase() === 'accept')) {
-            headers.Accept = 'application/x-zip-compressed, application/octet-stream, image/png, */*';
-        }
-        const model = String(extraParams.model || profile.model || 'nai-diffusion-4-5-full').trim();
-        const { isV3, paramsVersion } = detectNovelAIModelInfo(model);
-        const resolvedSeed = finalSeed >= 0
-            ? (Math.floor(finalSeed) >>> 0)
-            : Math.floor(Math.random() * 4294967295);
-        const noiseSchedule = String(profile.noiseSchedule || 'karras').trim() || 'karras';
-        const ucPreset = Number.isFinite(Number(profile.ucPreset)) ? Number(profile.ucPreset) : 3;
-        const qualityToggle = Boolean(profile.qualityToggle);
-        const sm = isV3 ? Boolean(profile.sm) : false;
-        const smDyn = isV3 ? Boolean(profile.smDyn) : false;
-
-        // Split optional top-level overrides from parameter overrides
-        const { input: extraInput, model: _extraModel, action: extraAction, parameters: extraNestedParams, ...restExtra } = extraParams;
-
-        const parameters = {
-            params_version: paramsVersion,
-            width: finalW,
-            height: finalH,
-            scale: finalCfg ?? 5.0,
-            sampler: finalSampler || 'k_euler_ancestral',
-            steps: Math.max(1, Math.min(50, finalSteps ?? 28)),
-            n_samples: Math.max(1, Math.min(4, finalN)),
-            ucPreset,
-            qualityToggle,
-            sm,
-            sm_dyn: smDyn,
-            dynamic_thresholding: false,
-            controlnet_strength: 1,
-            legacy: false,
-            add_original_image: false,
-            cfg_rescale: 0,
-            noise_schedule: noiseSchedule,
-            legacy_v3_extend: false,
-            seed: resolvedSeed,
-            extra_noise_seed: resolvedSeed,
-            uncond_scale: 1,
-            negative_prompt: negativePrompt,
-            prompt,
-            reference_image_multiple: [],
-            reference_information_extracted_multiple: [],
-            reference_strength_multiple: [],
-        };
-
-        if (!isV3) {
-            parameters.v4_prompt = {
-                use_coords: false,
-                use_order: false,
-                caption: {
-                    base_caption: prompt,
-                    char_captions: [],
-                },
-            };
-            parameters.v4_negative_prompt = {
-                use_coords: false,
-                use_order: false,
-                caption: {
-                    base_caption: negativePrompt,
-                    char_captions: [],
-                },
-            };
-        }
-
-        Object.assign(parameters, restExtra);
-        if (extraNestedParams && typeof extraNestedParams === 'object' && !Array.isArray(extraNestedParams)) {
-            Object.assign(parameters, extraNestedParams);
-        }
-
-        body = {
-            input: typeof extraInput === 'string' ? extraInput : prompt,
-            model,
-            action: typeof extraAction === 'string' && extraAction ? extraAction : 'generate',
-            parameters,
-        };
-        method = 'POST';
-    } else {
-        const templateObj = parseOptionalJsonObject(profile.bodyTemplate || '{}', '自定义请求体模板 JSON');
-        const vars = {
-            model: profile.model || '',
-            prompt,
-            negative_prompt: negativePrompt,
-            width: finalW,
-            height: finalH,
-            size,
-            steps: finalSteps ?? 28,
-            cfg: finalCfg ?? 3.0,
-            sampler: finalSampler,
-            seed: finalSeed,
-            n: finalN,
-        };
-        body = {
-            ...interpolateJsonTree(templateObj, vars),
-            ...extraParams,
+        parameters.v4_negative_prompt = {
+            use_coords: false,
+            use_order: false,
+            caption: {
+                base_caption: negativePrompt,
+                char_captions: [],
+            },
         };
     }
 
-    return { url, method, headers, body };
+    Object.assign(parameters, restExtra);
+    if (extraNestedParams && typeof extraNestedParams === 'object' && !Array.isArray(extraNestedParams)) {
+        Object.assign(parameters, extraNestedParams);
+    }
+
+    // Re-enforce Latent.moe single-concurrency & step guard after extra merge only when needed
+    if (latentMode) {
+        parameters.n_samples = 1;
+        parameters.steps = Math.max(4, Math.min(8, Math.round(Number(parameters.steps) || 4)));
+    }
+
+    const body = {
+        input: typeof extraInput === 'string' ? extraInput : safePrompt,
+        model,
+        action: typeof extraAction === 'string' && extraAction ? extraAction : 'generate',
+        parameters,
+    };
+
+    return {
+        url,
+        method: 'POST',
+        headers,
+        body,
+        meta: {
+            width: dim.width,
+            height: dim.height,
+            steps: parameters.steps,
+            promptTruncated,
+        },
+    };
 }
 
 /**
@@ -340,6 +360,9 @@ function looksLikeRawImageBytes(bytes) {
  */
 export async function generateImage(params) {
     const { profile, signal } = params;
+    if (!String(profile?.apiKey || '').trim()) {
+        throw new Error('请先在「设置 → 生图 API」填入 Latent.moe API Key（lat_sk_...）');
+    }
     const req = buildImageRequest(params);
     const timeoutMs = Math.max(10, Number(profile.timeoutSec) || 120) * 1000;
 
@@ -374,8 +397,8 @@ export async function generateImage(params) {
                 signal: controller.signal,
             });
         } catch (fetchErr) {
-            if (profile.type === API_TYPES.NOVELAI && !profile.useCorsProxy && /failed to fetch|networkerror|load failed/i.test(String(fetchErr?.message || ''))) {
-                throw new Error(`无法直连 NovelAI（可能受浏览器 CORS 限制）。请在「设置 → 生图 API」勾选「经由酒馆 CORS 代理请求 (/proxy/)」后重试`);
+            if (!profile.useCorsProxy && /failed to fetch|networkerror|load failed/i.test(String(fetchErr?.message || ''))) {
+                throw new Error(`无法连接 ${req.url}（网络异常或浏览器拦截）。Latent.moe 原生支持跨域直连，请先检查网络与 API Key；如仍失败可尝试勾选 /proxy/ 代理重试`);
             }
             throw fetchErr;
         }
@@ -394,10 +417,7 @@ export async function generateImage(params) {
             } catch {
                 errDetail = '';
             }
-            if (profile.type === API_TYPES.NOVELAI) {
-                throw new Error(formatNovelAIError(response.status, errDetail));
-            }
-            throw new Error(`HTTP ${response.status}: ${errDetail || '请求失败'}`);
+            throw new Error(formatNovelAIError(response.status, errDetail));
         }
 
         // Binary ZIP / raw image path (NovelAI returns application/x-zip-compressed or octet-stream)

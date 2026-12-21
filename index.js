@@ -9,6 +9,7 @@ import {
     DEFAULT_SNIPPETS,
     EXTENSION_FOLDER,
     INSERT_MODES,
+    LATENT_NOVELAI_BASE_URL,
     MODULE_NAME,
     PROMPT_API_MODES,
     cloneData,
@@ -39,11 +40,12 @@ import {
     enhancePromptWithLLM,
     extractCharacterProfileWithLLM,
     generateImage,
+    normalizeLatentDimensions,
     persistImageToServer,
 } from './modules/api.js';
 
 const INJECT_PROMPT_KEY = 'cig_auto_tag_inject';
-const EXT_VERSION = '1.3.0';
+const EXT_VERSION = '1.4.0';
 const FAB_ICON_SVG = `<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18.37 2.63 14 7l-1.59-1.59a2 2 0 0 0-2.82 0L8 7l9 9 1.59-1.59a2 2 0 0 0 0-2.82L17 10l4.37-4.37a2.12 2.12 0 1 0-3-3Z"/><path d="M9 8c-2 3-4 3.5-7 4l8 10c2-1 6-5 6-7"/><path d="M14.5 17.5 4.5 15"/></svg>`;
 
 let initialized = false;
@@ -96,6 +98,32 @@ function getSettings() {
     }
     if (!Array.isArray(settings.apiProfiles) || settings.apiProfiles.length === 0) {
         settings.apiProfiles = cloneData(DEFAULT_API_PROFILES);
+    } else {
+        // Migrate legacy non-Latent default profiles while preserving any saved lat_sk_ key
+        const existingLatent = settings.apiProfiles.find(
+            x => x && (/latent\.moe\/api\/novelai/i.test(String(x.baseUrl || '')) || String(x.apiKey || '').startsWith('lat_sk_'))
+        );
+        const onlyLegacyDefaults = settings.apiProfiles.every(
+            x => !x || ['api_moss_openai', 'api_sdwebui', 'api_novelai'].includes(x.id)
+        );
+        if (onlyLegacyDefaults && !existingLatent) {
+            settings.apiProfiles = cloneData(DEFAULT_API_PROFILES);
+            settings.activeApiProfileId = DEFAULT_API_PROFILES[0].id;
+        }
+        for (const prof of settings.apiProfiles) {
+            if (!prof) continue;
+            prof.type = API_TYPES.NOVELAI;
+            if (!prof.baseUrl || /mosi\.ai|127\.0\.0\.1:7860|image\.novelai\.net|api\.novelai\.net/i.test(prof.baseUrl)) {
+                prof.baseUrl = LATENT_NOVELAI_BASE_URL;
+            }
+            prof.n = 1;
+            prof.cfg = 1.0;
+            prof.sampler = 'euler';
+            const rawSteps = Number(prof.steps);
+            if (!Number.isFinite(rawSteps) || rawSteps > 8 || rawSteps < 4) {
+                prof.steps = 4;
+            }
+        }
     }
     if (!Array.isArray(settings.promptPresets) || settings.promptPresets.length === 0) {
         settings.promptPresets = cloneData(DEFAULT_PROMPT_PRESETS);
@@ -755,26 +783,18 @@ function renderOutfitsSubpanel(charProfile) {
     charProfile.outfit = activeOutfit?.description || '';
 }
 
-function syncApiProtocolUI(type) {
-    const isCustom = type === API_TYPES.CUSTOM;
-    const isNovelAI = type === API_TYPES.NOVELAI;
-    document.getElementById('cig_custom_protocol_block')?.classList.toggle('hidden', !isCustom);
-    document.getElementById('cig_novelai_block')?.classList.toggle('hidden', !isNovelAI);
+function syncApiProtocolUI(_type) {
+    document.getElementById('cig_custom_protocol_block')?.classList.add('hidden');
+    document.getElementById('cig_novelai_block')?.classList.remove('hidden');
 
     const keyLabel = document.getElementById('cig_api_key_label');
-    if (keyLabel) keyLabel.textContent = isNovelAI ? 'NovelAI Persistent API Token (pst-...)' : 'API Key';
+    if (keyLabel) keyLabel.textContent = 'Latent.moe API Key (lat_sk_...)';
 
     const urlEl = document.getElementById('cig_api_url');
-    if (urlEl) {
-        urlEl.placeholder = isNovelAI
-            ? 'https://image.novelai.net/ai/generate-image'
-            : (type === API_TYPES.SD_WEBUI ? 'http://127.0.0.1:7860/sdapi/v1/txt2img' : 'https://api.mosi.ai/v1/images/generations');
-    }
+    if (urlEl) urlEl.placeholder = LATENT_NOVELAI_BASE_URL;
 
     const modelEl = document.getElementById('cig_api_model');
-    if (modelEl) {
-        modelEl.placeholder = isNovelAI ? 'nai-diffusion-4-5-full' : 'moss-image-sft-1.0';
-    }
+    if (modelEl) modelEl.placeholder = 'nai-diffusion-4-5-full';
 }
 
 function renderApiPanel() {
@@ -789,18 +809,20 @@ function renderApiPanel() {
     s.activeApiProfileId = active.id;
     sel.value = active.id;
 
-    const type = active.type || API_TYPES.OPENAI;
+    const type = API_TYPES.NOVELAI;
     document.getElementById('cig_api_type').value = type;
     document.getElementById('cig_api_url').value = active.baseUrl || '';
     document.getElementById('cig_api_key').value = active.apiKey || '';
     document.getElementById('cig_api_model').value = active.model || '';
     document.getElementById('cig_api_response_format').value = active.responseFormat ?? 'b64_json';
-    document.getElementById('cig_api_width').value = active.width ?? 1024;
-    document.getElementById('cig_api_height').value = active.height ?? 1024;
+    document.getElementById('cig_api_width').value = active.width ?? 928;
+    document.getElementById('cig_api_height').value = active.height ?? 1536;
     document.getElementById('cig_api_n').value = active.n ?? 1;
-    document.getElementById('cig_api_steps').value = active.steps ?? 50;
+    document.getElementById('cig_api_steps').value = Math.max(4, Math.min(8, Number(active.steps) || 4));
     document.getElementById('cig_api_cfg').value = active.cfg ?? 3.0;
     document.getElementById('cig_api_seed').value = active.seed ?? -1;
+    const seedVisible = document.getElementById('cig_api_seed_visible');
+    if (seedVisible) seedVisible.value = active.seed ?? -1;
     document.getElementById('cig_api_sampler').value = active.sampler || '';
     document.getElementById('cig_api_timeout').value = active.timeoutSec ?? 120;
     document.getElementById('cig_api_method').value = active.method || 'POST';
@@ -1553,6 +1575,10 @@ async function runStudioGeneration() {
         notify('warning', '请先填写正向提示词');
         return;
     }
+    if (isGenerating) {
+        notify('warning', '当前已有生图任务正在运行（Latent.moe 单账号并发限制为 1），请等待完成后再试');
+        return;
+    }
 
     const s = getSettings();
     const profile = s.apiProfiles.find(x => x.id === document.getElementById('cig_st_api').value) || getActiveApiProfile();
@@ -1561,13 +1587,13 @@ async function runStudioGeneration() {
         applyAffixes: document.getElementById('cig_st_affix').checked,
     });
     const finalNeg = document.getElementById('cig_st_neg').value.trim();
-    const width = profile.type === API_TYPES.NOVELAI
-        ? alignTo64(document.getElementById('cig_st_w').value, 832)
-        : alignTo16(document.getElementById('cig_st_w').value, 1024);
-    const height = profile.type === API_TYPES.NOVELAI
-        ? alignTo64(document.getElementById('cig_st_h').value, 1216)
-        : alignTo16(document.getElementById('cig_st_h').value, 1024);
-    const n = Math.max(1, Math.min(4, Number(document.getElementById('cig_st_n').value) || 1));
+    const dim = normalizeLatentDimensions(
+        document.getElementById('cig_st_w').value,
+        document.getElementById('cig_st_h').value,
+    );
+    const width = dim.width;
+    const height = dim.height;
+    const n = 1;
 
     activeAbortController = new AbortController();
     isGenerating = true;
@@ -1588,6 +1614,9 @@ async function runStudioGeneration() {
             signal: activeAbortController.signal,
         });
 
+        if (result.request?.meta?.promptTruncated) {
+            notify('warning', '提示词超过 Latent.moe 2000 字符上限，已自动截断后提交');
+        }
         const savedUrls = [];
         for (const img of result.images) {
             const saved = await persistImageToServer(img, s.saveToServer);
@@ -2535,19 +2564,21 @@ function bindPanelEvents() {
         renderApiPanel();
     });
     document.getElementById('cig_api_add_novelai')?.addEventListener('click', () => {
-        const s = getSettings();
-        const template = DEFAULT_API_PROFILES.find(p => p.type === API_TYPES.NOVELAI) || DEFAULT_API_PROFILES[0];
-        const count = s.apiProfiles.filter(p => p.type === API_TYPES.NOVELAI).length;
-        const item = {
-            ...cloneData(template),
-            id: makeId('api'),
-            name: count > 0 ? `NovelAI 配置 ${count + 1}` : template.name,
-        };
-        s.apiProfiles.push(item);
-        s.activeApiProfileId = item.id;
+        const cur = getActiveApiProfile();
+        const template = DEFAULT_API_PROFILES[0];
+        cur.type = API_TYPES.NOVELAI;
+        cur.baseUrl = template.baseUrl;
+        cur.model = template.model;
+        cur.width = template.width;
+        cur.height = template.height;
+        cur.steps = template.steps;
+        cur.cfg = 1.0;
+        cur.sampler = 'euler';
+        cur.n = 1;
+        cur.useCorsProxy = false;
         saveSettings();
         renderApiPanel();
-        notify('success', '已添加 NovelAI 配置，请填入 Persistent API Token (pst-...)');
+        notify('success', '已重置为 Latent.moe 默认端点与原生参数（请确认 API Key）');
     });
     document.getElementById('cig_api_dup').addEventListener('click', () => {
         const s = getSettings();
@@ -2624,10 +2655,22 @@ function bindPanelEvents() {
     bindApiField('cig_api_response_format', 'responseFormat');
     bindApiField('cig_api_width', 'width', v => (getActiveApiProfile().type === API_TYPES.NOVELAI ? alignTo64(v, 832) : alignTo16(v, 1024)));
     bindApiField('cig_api_height', 'height', v => (getActiveApiProfile().type === API_TYPES.NOVELAI ? alignTo64(v, 1216) : alignTo16(v, 1024)));
-    bindApiField('cig_api_n', 'n', v => Math.max(1, Math.min(8, Number(v) || 1)));
-    bindApiField('cig_api_steps', 'steps', v => Math.max(1, Number(v) || 28));
-    bindApiField('cig_api_cfg', 'cfg', v => Number(v) || 5);
+    bindApiField('cig_api_n', 'n', () => 1);
+    bindApiField('cig_api_steps', 'steps', v => Math.max(4, Math.min(8, Math.round(Number(v) || 4))));
+    bindApiField('cig_api_cfg', 'cfg', () => 1);
     bindApiField('cig_api_seed', 'seed', v => Number.isFinite(Number(v)) ? Number(v) : -1);
+    bindApiField('cig_api_seed_visible', 'seed', v => Number.isFinite(Number(v)) ? Number(v) : -1);
+    document.querySelectorAll('[data-api-size]').forEach(btn => {
+        btn.addEventListener('click', () => {
+            const sz = parseSize(btn.dataset.apiSize, 928, 1536);
+            const cur = getActiveApiProfile();
+            cur.width = sz.width;
+            cur.height = sz.height;
+            document.getElementById('cig_api_width').value = sz.width;
+            document.getElementById('cig_api_height').value = sz.height;
+            saveSettings();
+        });
+    });
     bindApiField('cig_api_sampler', 'sampler', v => String(v).trim());
     bindApiField('cig_api_timeout', 'timeoutSec', v => Math.max(10, Number(v) || 120));
     bindApiField('cig_api_method', 'method');
@@ -2651,6 +2694,10 @@ function bindPanelEvents() {
     });
 
     document.getElementById('cig_api_test_btn').addEventListener('click', async () => {
+        if (isGenerating) {
+            notify('warning', '当前已有生图任务正在运行（Latent.moe 单账号并发限制为 1），请等待完成后再试');
+            return;
+        }
         const profile = getActiveApiProfile();
         const preset = getActivePreset();
         const btn = document.getElementById('cig_api_test_btn');
