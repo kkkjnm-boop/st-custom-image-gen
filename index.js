@@ -54,7 +54,7 @@ import {
 } from './modules/api.js';
 
 const INJECT_PROMPT_KEY = 'cig_auto_tag_inject';
-const EXT_VERSION = '1.6.5';
+const EXT_VERSION = '1.6.6';
 const FAB_ICON_SVG = `<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18.37 2.63 14 7l-1.59-1.59a2 2 0 0 0-2.82 0L8 7l9 9 1.59-1.59a2 2 0 0 0 0-2.82L17 10l4.37-4.37a2.12 2.12 0 1 0-3-3Z"/><path d="M9 8c-2 3-4 3.5-7 4l8 10c2-1 6-5 6-7"/><path d="M14.5 17.5 4.5 15"/></svg>`;
 
 let initialized = false;
@@ -230,59 +230,42 @@ function mergeOfficialMossSnippets(settings, { updateBuiltins = false } = {}) {
 function upgradeUnmodifiedDefaultPresets(settings) {
     if (!Array.isArray(settings.promptPresets)) return;
     const masterDef = DEFAULT_PROMPT_PRESETS[0];
-    const mossFingerprints = [
-        '严格保持提供的角色外貌、发型瞳色、标志特征与当前穿着服装一致',
-        '【先明确角色信息（内部判断并在提示词最开头直接写明）】',
-        '你是一名专业图像提示词工程师，目标生图模型为 Latent.moe（底层 MOSS-Image，NovelAI 兼容协议，CFG 固定为 1）。',
-        '你是一名专业图像提示词工程师，负责将小说/对话正文改写为可直接送入生图模型（Latent.moe / MOSS-Image，CFG 固定为 1）的英文提示词。',
+
+    const legacyBuiltinIds = new Set([
+        'preset_latent_moss',
+        'preset_latent_tags',
+        'preset_latent_landscape',
+        'preset_passthrough',
+        'preset_moss_natural',
+        'preset_moss_layout',
+        'preset_anime_tags',
+        'preset_cinematic_photo',
+        'preset_realistic_photo',
+    ]);
+
+    const legacyBuiltinNamePatterns = [
+        /^MOSS-Image\s*[·・]\s*自然语言精修/,
+        /^MOSS-Image\s*[·・]\s*JSON\s*版式草稿/,
+        /^通用二次元\s*[·・]\s*Tag\s*串/,
+        /^写实电影感摄影/,
+        /^原样透传（不加前后缀）/,
+        /^Latent\.moe\s*[·・]/,
+        /^MOSS\s*思维链\s*[·・]/,
+        /^识图\s*AI\s*提示词生成规范/,
+        /^Tag生成AI\s*提示词生成规范/,
     ];
-    const legacySecondaryFingerprints = {
-        preset_latent_tags: [
-            '开头放质量词与核心 Danbooru 标签',
-            '严格遵循 OpenMOSS 官方推荐标签顺序：Quality -> Score -> Meta -> Year -> Character -> Series -> General',
-            '你是一名图像提示词工程师，目标模型为 Latent.moe（MOSS-Image，标签+自然语言混合模式）。',
-            '你是一名图像提示词工程师，负责将正文改写为「标准英文 Tag + 英文自然语言场景」混合格式的生图提示词',
-        ],
-        preset_latent_landscape: [
-            '改写为一段具象的英文横幅电影感插画/摄影画面描述',
-            '先在英文提示词开头明确角色人数、性别与英文角色名；判断是否为同人角色',
-            '你是一名电影感横幅插画/摄影提示词工程师，目标模型为 Latent.moe（MOSS-Image，1536×928 横版）。',
-            '你是一名图像提示词工程师，负责将正文改写为适合宽幅画面（1536×928）的空间构图提示词',
-        ],
-        preset_passthrough: [
-            '将输入内容结合角色外貌与服装信息直接整理为清晰、忠实原意的生图提示词',
-            '将输入内容结合角色档案整理为清晰、忠实原意的英文生图提示词',
-            '直接输出忠实原意、不超过 2000 字符的英文生图提示词正文；不使用权重语法或负面词',
-            '只写正文实际存在的画面要素，精炼不冗余，不擅自添加画风词',
-        ],
+
+    const isLegacyBuiltin = preset => {
+        if (!preset) return false;
+        const id = String(preset.id || '').trim();
+        const name = String(preset.name || '').trim();
+        return legacyBuiltinIds.has(id) || legacyBuiltinNamePatterns.some(re => re.test(name));
     };
 
-    const nextList = [];
-    for (const preset of settings.promptPresets) {
-        if (!preset) continue;
-        const sys = String(preset.systemPrompt || '');
-        if (preset.id === masterDef.id) {
-            if (mossFingerprints.some(fp => sys.includes(fp))) {
-                preset.name = masterDef.name;
-                preset.category = masterDef.category;
-                preset.rawMode = masterDef.rawMode;
-                preset.systemPrompt = masterDef.systemPrompt;
-            }
-            nextList.push(preset);
-            continue;
-        }
-        const secFps = legacySecondaryFingerprints[preset.id];
-        if (secFps && secFps.some(fp => sys.includes(fp))) {
-            // Unmodified legacy secondary preset -> prune so only the single master preset remains
-            continue;
-        }
-        nextList.push(preset);
-    }
+    // Keep any genuinely user-created custom presets; replace all legacy built-in presets with the single master preset
+    const customPresets = settings.promptPresets.filter(p => p && !isLegacyBuiltin(p));
+    settings.promptPresets = [cloneData(masterDef), ...customPresets];
 
-    if (nextList.length === 0) {
-        nextList.push(cloneData(masterDef));
-    }
-    settings.promptPresets = nextList;
     if (!settings.promptPresets.some(p => p.id === settings.activePresetId)) {
         settings.activePresetId = settings.promptPresets[0].id;
     }
