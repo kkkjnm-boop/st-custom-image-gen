@@ -775,7 +775,11 @@ export function extractContextAroundMarker(
     const afterRaw = source.slice(end, Math.min(source.length, end + Math.max(0, Number(afterChars) || 220)));
 
     const cleanFragment = frag => {
-        let out = frag.replace(/!\[[^\]]*\]\([^)]+\)/g, '');
+        let out = frag
+            .replace(/<(ta_plan|tw_plan|ta_hub|ta_record|ta_user_record|ta_choices|UpdateVariable|think|thinking|details)\b[^>]*>[\s\S]*?<\/\1>/gi, '')
+            .replace(/<(ta_plan|tw_plan|ta_hub|ta_record|ta_user_record|ta_choices|UpdateVariable|think|thinking)\b[^>]*>[\s\S]*$/gi, '')
+            .replace(/^[\s\S]*?<\/(ta_plan|tw_plan|ta_hub|ta_record|ta_user_record|ta_choices|UpdateVariable|think|thinking)>/gi, '')
+            .replace(/!\[[^\]]*\]\([^)]+\)/g, '');
         try {
             out = out.replace(buildMarkerRegex(markerToken), '');
         } catch {

@@ -16,7 +16,7 @@
         <div class="cig-win-title">
             <span class="cig-logo-dot"><i class="fa-solid fa-paintbrush"></i></span>
             <span>生图助手</span>
-            <span class="cig-ver-pill">v1.6.6</span>
+            <span class="cig-ver-pill">v1.6.7</span>
             <span id="cig_win_status_pill" class="cig-status-pill hidden"></span>
         </div>
         <div class="cig-win-controls">
@@ -312,8 +312,8 @@
                     </label>
                     <div class="cig-lib-stats">
                         <span class="cig-count-pill">已启用 <b id="cig_snippet_enabled_count">0</b> / 共 <b id="cig_snippet_count">0</b> 条</span>
-                        <span class="cig-count-pill cig-count-pill-sub" title="所有已启用词条的预估 Token 总和（按中英混合分词估算）">已启总计 ≈ <b id="cig_snippet_enabled_tokens">0</b> tok</span>
-                        <span class="cig-count-pill" title="单次发给Tag生成AI 的预估 Token 上限（核心规则与词库常驻 + 按正文按需命中最多 4 组动漫 Tag 与 6 条示例，受 16000 字符预算限制）">单次发送 ≤ <b id="cig_snippet_inject_tokens">0</b> tok</span>
+                        <span class="cig-count-pill cig-count-pill-sub" title="所有已启用词条的预估 Token 总和（开启总开关时将 100% 全量发送给 Tag生成AI，不做截断）">已启总计 ≈ <b id="cig_snippet_enabled_tokens">0</b> tok</span>
+                        <span class="cig-count-pill" title="当前实际发送给 Tag生成AI 的词库 Token 数（关闭总开关时为 0）">本次发送 ≈ <b id="cig_snippet_inject_tokens">0</b> tok</span>
                     </div>
                 </div>
                 <span class="cig-hint">提示词库专供Tag生成AI 自动参考与按需匹配（不可手动点选填入）；只需勾选下方开关控制哪些规则、官方词库或动漫角色 Tag 发给Tag生成AI。</span>

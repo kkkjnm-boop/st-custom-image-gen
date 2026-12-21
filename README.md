@@ -2,7 +2,7 @@
 
 适用于 **SillyTavern（酒馆）** 的第三方 UI 扩展插件，零构建依赖（原生 ES Module）。**仅保留可拖拽悬浮窗图标作为唯一入口**，实现自动配图闭环与**Tag生成 API 自动建档/维护角色外貌与穿搭**。
 
-**v1.6.6 当前专注兼容 `https://latent.moe/api/novelai`**（NovelAI 兼容协议，底层为 MOSS-Image，原生支持跨域直连与 ZIP 自动解包），内置 [OpenMOSS/MOSS-Image](https://github.com/OpenMOSS/MOSS-Image) 官方提示词规范/词库/示例以及 **190+ 热门动漫、二游、Galgame、主机游戏、国漫与 VTuber 作品/角色 Danbooru Tag 词库**；提供独立「提示词库」与「画师串」管理页、单一精修「Tag生成AI 写作规范预设」、Tag生成 API 一键拉取模型列表与四层必达主 AI 标记注入。
+**v1.6.7 当前专注兼容 `https://latent.moe/api/novelai`**（NovelAI 兼容协议，底层为 MOSS-Image，原生支持跨域直连与 ZIP 自动解包），内置 [OpenMOSS/MOSS-Image](https://github.com/OpenMOSS/MOSS-Image) 官方提示词规范/词库/示例以及 **190+ 热门动漫、二游、Galgame、主机游戏、国漫与 VTuber 作品/角色 Danbooru Tag 词库**；提供独立「提示词库」与「画师串」管理页、单一精修「Tag生成AI 写作规范预设」、Tag生成 API 一键拉取模型列表与四层必达主 AI 标记注入。
 
 ## 核心工作流
 
