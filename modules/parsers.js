@@ -752,8 +752,24 @@ export function findImageMarkers(text, markerToken = '[[CIG_IMAGE]]') {
     return results;
 }
 
+function cleanStoryFragment(frag, markerToken = '[[CIG_IMAGE]]') {
+    let out = String(frag || '')
+        .replace(/<(ta_plan|tw_plan|ta_hub|ta_record|ta_user_record|ta_choices|UpdateVariable|think|thinking|details)\b[^>]*>[\s\S]*?<\/\1>/gi, '')
+        .replace(/<(ta_plan|tw_plan|ta_hub|ta_record|ta_user_record|ta_choices|UpdateVariable|think|thinking)\b[^>]*>[\s\S]*$/gi, '')
+        .replace(/^[\s\S]*?<\/(ta_plan|tw_plan|ta_hub|ta_record|ta_user_record|ta_choices|UpdateVariable|think|thinking)>/gi, '')
+        .replace(/<div class="cig-inline-card[^"]*"[^>]*>[\s\S]*?<\/div>\s*<\/div>/gi, '')
+        .replace(/!\[[^\]]*\]\([^)]+\)/g, '');
+    try {
+        out = out.replace(buildMarkerRegex(markerToken), '');
+    } catch {
+        // ignore invalid marker regex during cleanup
+    }
+    return out.replace(/<[^>]+>/g, '').trim();
+}
+
 /**
- * Extract clean surrounding story prose around a marker position.
+ * Extract the FULL cleaned story prose of the message with the marker insertion point clearly labeled,
+ * so Tag生成AI always has full narrative context (characters, outfits, relationships, and scene continuity).
  * @param {string} text
  * @param {number} start
  * @param {number} end
@@ -766,36 +782,111 @@ export function extractContextAroundMarker(
     text,
     start,
     end,
-    beforeChars = 700,
-    afterChars = 220,
+    beforeChars = 8000,
+    afterChars = 8000,
     markerToken = '[[CIG_IMAGE]]',
 ) {
     const source = String(text || '');
-    const beforeRaw = source.slice(Math.max(0, start - Math.max(0, Number(beforeChars) || 700)), start);
-    const afterRaw = source.slice(end, Math.min(source.length, end + Math.max(0, Number(afterChars) || 220)));
+    const maxBefore = Math.max(8000, Number(beforeChars) || 8000);
+    const maxAfter = Math.max(8000, Number(afterChars) || 8000);
+    const beforeRaw = source.slice(Math.max(0, start - maxBefore), start);
+    const afterRaw = source.slice(end, Math.min(source.length, end + maxAfter));
 
-    const cleanFragment = frag => {
-        let out = frag
-            .replace(/<(ta_plan|tw_plan|ta_hub|ta_record|ta_user_record|ta_choices|UpdateVariable|think|thinking|details)\b[^>]*>[\s\S]*?<\/\1>/gi, '')
-            .replace(/<(ta_plan|tw_plan|ta_hub|ta_record|ta_user_record|ta_choices|UpdateVariable|think|thinking)\b[^>]*>[\s\S]*$/gi, '')
-            .replace(/^[\s\S]*?<\/(ta_plan|tw_plan|ta_hub|ta_record|ta_user_record|ta_choices|UpdateVariable|think|thinking)>/gi, '')
-            .replace(/<div class="cig-inline-card[^"]*"[^>]*>[\s\S]*?<\/div>\s*<\/div>/gi, '')
-            .replace(/!\[[^\]]*\]\([^)]+\)/g, '');
-        try {
-            out = out.replace(buildMarkerRegex(markerToken), '');
-        } catch {
-            // ignore invalid marker regex during cleanup
-        }
-        return out.replace(/<[^>]+>/g, '').trim();
-    };
-
-    const before = cleanFragment(beforeRaw);
-    const after = cleanFragment(afterRaw);
+    const before = cleanStoryFragment(beforeRaw, markerToken);
+    const after = cleanStoryFragment(afterRaw, markerToken);
 
     if (before && after) {
         return `${before}\n【← 配图插入点】\n${after}`;
     }
     return before || after;
+}
+
+/**
+ * Split raw message text into clean, numbered narrative paragraphs while tracking their exact
+ * end offset in the raw message string so an inline image card can be inserted right after any chosen paragraph.
+ * @param {string} rawText
+ * @param {string} [markerToken]
+ * @returns {{ paragraphs: Array<{ index: number, text: string, rawStart: number, rawEnd: number }>, numberedText: string }}
+ */
+export function extractNumberedParagraphs(rawText, markerToken = '[[CIG_IMAGE]]') {
+    const src = String(rawText || '');
+    const hiddenRanges = [];
+    const hiddenRe = /<(ta_plan|tw_plan|ta_hub|ta_record|ta_user_record|ta_choices|UpdateVariable|think|thinking|details)\b[^>]*>[\s\S]*?<\/\1>/gi;
+    let hm;
+    while ((hm = hiddenRe.exec(src)) !== null) {
+        hiddenRanges.push([hm.index, hm.index + hm[0].length]);
+    }
+    for (const card of findInlineCardRanges(src)) {
+        hiddenRanges.push([card.start, card.end]);
+    }
+    const isInsideHidden = pos => hiddenRanges.some(([s, e]) => pos >= s && pos < e);
+
+    // Split on line breaks while tracking exact character offsets in rawText
+    const paragraphs = [];
+    const lineRe = /[^\r\n]+/g;
+    let lm;
+    while ((lm = lineRe.exec(src)) !== null) {
+        const rawStart = lm.index;
+        const rawEnd = rawStart + lm[0].length;
+        if (isInsideHidden(rawStart)) continue;
+        const cleaned = cleanStoryFragment(lm[0], markerToken);
+        if (!cleaned || cleaned.length < 4) continue;
+        // Skip pure JSON/metadata lines
+        if (/^\{[\s\S]*"version"\s*:/.test(cleaned)) continue;
+        paragraphs.push({
+            index: paragraphs.length + 1,
+            text: cleaned,
+            rawStart,
+            rawEnd,
+        });
+    }
+
+    const numberedText = paragraphs
+        .map(p => `[P${p.index}] ${p.text}`)
+        .join('\n\n')
+        .slice(0, 16000);
+
+    return { paragraphs, numberedText };
+}
+
+/**
+ * Resolve the exact raw character offset where an inline card should be inserted after the paragraph
+ * chosen by Tag生成AI (supports paragraph index, exact/fuzzy anchor snippet, and graceful fallback).
+ * @param {string} rawText
+ * @param {Array<{ index: number, text: string, rawStart: number, rawEnd: number }>} paragraphs
+ * @param {{ paragraphIndex?: number, anchor?: string }} selection
+ * @returns {{ insertPos: number, chosenParagraph: { index: number, text: string, rawStart: number, rawEnd: number } | null }}
+ */
+export function resolveAutoInsertOffset(rawText, paragraphs, { paragraphIndex = 0, anchor = '' } = {}) {
+    const src = String(rawText || '');
+    if (!Array.isArray(paragraphs) || paragraphs.length === 0) {
+        return { insertPos: src.length, chosenParagraph: null };
+    }
+
+    // 1. Try matching anchor text against paragraphs (most accurate if LLM copied a sentence)
+    const cleanAnchor = String(anchor || '').replace(/^\[P\d+\]\s*/i, '').trim();
+    if (cleanAnchor.length >= 4) {
+        const directMatch = paragraphs.find(p => p.text.includes(cleanAnchor));
+        if (directMatch) {
+            return { insertPos: directMatch.rawEnd, chosenParagraph: directMatch };
+        }
+        const shortAnchor = cleanAnchor.slice(-Math.min(cleanAnchor.length, 18));
+        const tailMatch = paragraphs.find(p => p.text.includes(shortAnchor));
+        if (tailMatch) {
+            return { insertPos: tailMatch.rawEnd, chosenParagraph: tailMatch };
+        }
+    }
+
+    // 2. Match by 1-based paragraphIndex
+    const pIdx = Number(paragraphIndex);
+    if (Number.isInteger(pIdx) && pIdx >= 1 && pIdx <= paragraphs.length) {
+        const chosen = paragraphs[pIdx - 1];
+        return { insertPos: chosen.rawEnd, chosenParagraph: chosen };
+    }
+
+    // 3. Graceful fallback: pick the middle-to-late narrative paragraph (around 65% of story)
+    const fallback = paragraphs[Math.min(paragraphs.length - 1, Math.max(0, Math.floor(paragraphs.length * 0.65)))];
+    return { insertPos: fallback.rawEnd, chosenParagraph: fallback };
 }
 
 /**

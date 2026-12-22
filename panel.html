@@ -16,7 +16,7 @@
         <div class="cig-win-title">
             <span class="cig-logo-dot"><i class="fa-solid fa-paintbrush"></i></span>
             <span>生图助手</span>
-            <span class="cig-ver-pill">v1.7.6</span>
+            <span class="cig-ver-pill">v1.8.0</span>
             <span id="cig_win_status_pill" class="cig-status-pill hidden"></span>
         </div>
         <div class="cig-win-controls">
@@ -462,13 +462,22 @@
                     <input id="cig_enabled" type="checkbox" checked />
                     <span>启用插件自动识别与生图功能</span>
                 </label>
+
+                <label class="cig-field">
+                    <span>自动生图触发方式</span>
+                    <select id="cig_auto_trigger_mode" class="text_pole">
+                        <option value="marker">主 AI 原地插标模式（注入标记指令，扫到标记才生图）</option>
+                        <option value="auto_post_ai">主模型生成后由 Tag生成AI 自动选位生图（无需主 AI 插标，自动发全文给 Tag生成AI 挑最佳段落插图）</option>
+                    </select>
+                </label>
+
                 <label class="checkbox_label" for="cig_inject_prompt">
                     <input id="cig_inject_prompt" type="checkbox" checked />
-                    <span>向主 AI 注入提示词（要求其在合适位置输出独特生图标记）</span>
+                    <span>向主 AI 注入提示词（仅「主 AI 原地插标模式」下生效）</span>
                 </label>
                 <label class="checkbox_label" for="cig_auto_detect">
                     <input id="cig_auto_detect" type="checkbox" checked />
-                    <span>检测到标记后自动调用插件 API 生图并原地替换标记位置</span>
+                    <span>主模型回复结束后自动触发插件生图并原地插入/替换</span>
                 </label>
 
                 <div class="cig-grid-2">
@@ -489,12 +498,12 @@
 
                 <div class="cig-grid-3">
                     <label class="cig-field">
-                        <span>截取前文 (字)</span>
-                        <input id="cig_ctx_before" type="number" class="text_pole" min="100" max="3000" step="50" value="700" />
+                        <span>前文参考上限 (字)</span>
+                        <input id="cig_ctx_before" type="number" class="text_pole" min="500" max="16000" step="500" value="8000" />
                     </label>
                     <label class="cig-field">
-                        <span>截取后文 (字)</span>
-                        <input id="cig_ctx_after" type="number" class="text_pole" min="0" max="1500" step="50" value="220" />
+                        <span>后文参考上限 (字)</span>
+                        <input id="cig_ctx_after" type="number" class="text_pole" min="500" max="16000" step="500" value="8000" />
                     </label>
                     <label class="cig-field">
                         <span>单回复最多出图</span>
@@ -502,10 +511,10 @@
                     </label>
                 </div>
 
-                <span class="cig-hint"><i class="fa-solid fa-image"></i> 插图方式：固定<b>原地替换到原标记位置</b>（生图期间原位显示美化加载提示，成图后点击图片可全屏查看）。</span>
+                <span class="cig-hint"><i class="fa-solid fa-image"></i> Tag生成AI 默认参考<b>完整正文内容</b>；成图后固定原地嵌入对应段落位置（生图期间显示美化加载卡片，成图后支持全屏缩放与一键重绘）。</span>
 
                 <div class="cig-row cig-row-between cig-row-wrap">
-                    <span class="cig-hint">支持主 AI 附带简短焦点提示，如 <code>[[CIG_IMAGE: 雨夜回头]]</code></span>
+                    <span class="cig-hint">插标模式支持焦点提示如 <code>[[CIG_IMAGE: 雨夜回头]]</code>；自动选位模式则无需主 AI 输出标记</span>
                     <button id="cig_reset_inject_btn" type="button" class="menu_button cig-btn-sm">
                         恢复默认注入指令
                     </button>

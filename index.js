@@ -22,6 +22,7 @@ import {
     alignTo16,
     alignTo64,
     extractContextAroundMarker,
+    extractNumberedParagraphs,
     findImageMarkers,
     findInlineCardRanges,
     injectMarkerIntoChatMessages,
@@ -30,6 +31,7 @@ import {
     parseSize,
     renderInjectTemplate,
     replaceMarkerRange,
+    resolveAutoInsertOffset,
 } from './modules/parsers.js';
 import {
     buildFinalPrompt,
@@ -41,10 +43,11 @@ import {
     generateImage,
     normalizeLatentDimensions,
     persistImageToServer,
+    selectSpotAndEnhancePromptWithLLM,
 } from './modules/api.js';
 
 const INJECT_PROMPT_KEY = 'cig_auto_tag_inject';
-const EXT_VERSION = '1.7.6';
+const EXT_VERSION = '1.8.0';
 const FAB_ICON_SVG = `<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18.37 2.63 14 7l-1.59-1.59a2 2 0 0 0-2.82 0L8 7l9 9 1.59-1.59a2 2 0 0 0 0-2.82L17 10l4.37-4.37a2.12 2.12 0 1 0-3-3Z"/><path d="M9 8c-2 3-4 3.5-7 4l8 10c2-1 6-5 6-7"/><path d="M14.5 17.5 4.5 15"/></svg>`;
 
 let initialized = false;
@@ -152,6 +155,28 @@ function getSettings() {
         const curTpl = String(settings.injectTemplate || '');
         if (!curTpl.trim() || curTpl.includes('请在该段落之后单独一行插入独特标记')) {
             settings.injectTemplate = DEFAULT_INJECT_TEMPLATE;
+        }
+        // Upgrade unmodified default artist string to the v1.8.0 2D G-pen ink style and enable by default
+        if (prevMossVer < 10) {
+            const defArtist = DEFAULT_ARTIST_STRINGS[0];
+            if (!Array.isArray(settings.artistStrings) || settings.artistStrings.length === 0) {
+                settings.artistStrings = cloneData(DEFAULT_ARTIST_STRINGS);
+                settings.activeArtistStringId = defArtist.id;
+                settings.artistStringEnabled = true;
+            } else {
+                const legacyDefault = settings.artistStrings.find(a => a && a.id === 'artist_default_clean');
+                if (legacyDefault && (!legacyDefault.content || legacyDefault.content.startsWith('best quality, highres, detailed anime illustration'))) {
+                    legacyDefault.name = defArtist.name;
+                    legacyDefault.content = defArtist.content;
+                    legacyDefault.note = defArtist.note;
+                    if (settings.activeArtistStringId === 'artist_default_clean' || !settings.activeArtistStringId) {
+                        settings.activeArtistStringId = defArtist.id;
+                        settings.artistStringEnabled = true;
+                    }
+                }
+            }
+            if ((Number(settings.contextBeforeChars) || 0) <= 700) settings.contextBeforeChars = 8000;
+            if ((Number(settings.contextAfterChars) || 0) <= 220) settings.contextAfterChars = 8000;
         }
         // Ensure main-AI marker injection is enabled by default on upgrade to v4
         settings.injectPromptToChat = true;
@@ -327,15 +352,79 @@ async function copyToClipboard(text) {
     }
 }
 
-function downloadImage(url, filename = `img_${Date.now()}.png`) {
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = filename;
-    a.target = '_blank';
-    a.rel = 'noopener noreferrer';
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
+async function downloadImage(url, filename = `img_${Date.now()}.png`) {
+    if (!url) return;
+    const triggerAnchor = (href, name) => {
+        const a = document.createElement('a');
+        a.href = href;
+        a.download = name;
+        a.style.display = 'none';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+    };
+
+    // Data URLs and Blob URLs can download directly without network requests
+    if (/^(data:|blob:)/i.test(url)) {
+        triggerAnchor(url, filename);
+        return;
+    }
+
+    // Fetch inside the authenticated browser session (with cookies + ST headers) to avoid 403 Forbidden
+    const ctx = getCtx();
+    const tryFetchBlob = async () => {
+        const headers = typeof ctx?.getRequestHeaders === 'function' ? { ...ctx.getRequestHeaders() } : {};
+        delete headers['Content-Type'];
+        const res = await fetch(url, {
+            method: 'GET',
+            credentials: 'include',
+            headers,
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return await res.blob();
+    };
+
+    try {
+        const blob = await tryFetchBlob();
+        const ext = blob.type?.includes('jpeg') ? 'jpg' : blob.type?.includes('webp') ? 'webp' : 'png';
+        const finalName = filename.replace(/\.[a-z0-9]+$/i, `.${ext}`);
+        const blobUrl = URL.createObjectURL(blob);
+        triggerAnchor(blobUrl, finalName);
+        setTimeout(() => URL.revokeObjectURL(blobUrl), 60000);
+        return;
+    } catch (fetchErr) {
+        console.warn('[CustomImageGen] 鉴权拉取下载失败，尝试 Canvas 导出回退：', fetchErr);
+    }
+
+    // Fallback: draw via loaded Image onto offscreen Canvas (works when browser already cached the image)
+    try {
+        const blob = await new Promise((resolve, reject) => {
+            const img = new Image();
+            img.crossOrigin = 'anonymous';
+            img.onload = () => {
+                try {
+                    const canvas = document.createElement('canvas');
+                    canvas.width = img.naturalWidth || img.width;
+                    canvas.height = img.naturalHeight || img.height;
+                    canvas.getContext('2d').drawImage(img, 0, 0);
+                    canvas.toBlob(b => (b ? resolve(b) : reject(new Error('toBlob failed'))), 'image/png');
+                } catch (e) {
+                    reject(e);
+                }
+            };
+            img.onerror = () => reject(new Error('Image load failed'));
+            img.src = url;
+        });
+        const blobUrl = URL.createObjectURL(blob);
+        triggerAnchor(blobUrl, filename);
+        setTimeout(() => URL.revokeObjectURL(blobUrl), 60000);
+        return;
+    } catch (canvasErr) {
+        console.warn('[CustomImageGen] Canvas 导出回退失败，改用直链下载：', canvasErr);
+    }
+
+    // Final fallback without noreferrer/target=_blank
+    triggerAnchor(url, filename);
 }
 
 async function openImageLightbox(url, caption = '') {
@@ -899,9 +988,10 @@ function getActiveMarkerInjectionConfig() {
     const marker = String(s.markerToken || DEFAULT_MARKER_TOKEN).trim() || DEFAULT_MARKER_TOKEN;
     const rawTpl = String(s.injectTemplate || DEFAULT_INJECT_TEMPLATE).trim();
     const depth = normalizeInjectDepth(s.injectDepth, 0);
-    const active = Boolean(s.enabled && s.injectPromptToChat && rawTpl);
+    const isAutoPostAI = s.autoTriggerMode === 'auto_post_ai';
+    const active = Boolean(s.enabled && !isAutoPostAI && s.injectPromptToChat && rawTpl);
     const finalText = active ? renderInjectTemplate(rawTpl, marker) : '';
-    return { active, marker, finalText, depth };
+    return { active, isAutoPostAI, marker, finalText, depth };
 }
 
 /**
@@ -933,7 +1023,9 @@ function syncPromptInjection() {
 
     const statusEl = document.getElementById('cig_inject_status');
     if (statusEl) {
-        if (cfg.active) {
+        if (cfg.isAutoPostAI) {
+            statusEl.textContent = '触发模式：主模型生成后由 Tag生成AI 自动选位生图（无需主 AI 插标）';
+        } else if (cfg.active) {
             statusEl.textContent = `主 AI 注入状态：已开启（四层必达 · depth=${cfg.depth} · 标记 ${cfg.marker}）`;
         } else {
             statusEl.textContent = '主 AI 注入状态：未开启（请勾选下方“启用插件”和“向主 AI 注入提示词”）';
@@ -1401,6 +1493,10 @@ function renderSettingsPanels() {
 
     // Inject & Marker
     document.getElementById('cig_enabled').checked = Boolean(s.enabled);
+    const triggerModeEl = document.getElementById('cig_auto_trigger_mode');
+    if (triggerModeEl) {
+        triggerModeEl.value = s.autoTriggerMode === 'auto_post_ai' ? 'auto_post_ai' : 'marker';
+    }
     document.getElementById('cig_inject_prompt').checked = Boolean(s.injectPromptToChat);
     document.getElementById('cig_auto_detect').checked = Boolean(s.autoDetectTag);
     document.getElementById('cig_marker_token').value = s.markerToken || DEFAULT_MARKER_TOKEN;
@@ -2156,9 +2252,170 @@ async function autoUpdateCharactersFromMessage(messageIndex, message, { force = 
  * @param {number} messageIndex
  * @param {{ forceManual?: boolean }} [opts]
  */
+/**
+ * Post-AI auto-spot mode: after the main model finishes generating a reply, send the full
+ * numbered prose to Tag生成AI to pick the single highest-priority paragraph and generate the
+ * image prompt, then insert the loading/image card right beneath that chosen paragraph.
+ * @param {number} messageIndex
+ * @param {{ forceManual?: boolean }} [opts]
+ */
+async function processMessageAutoPostAI(messageIndex, opts = {}) {
+    const s = getSettings();
+    const ctx = getCtx();
+    const message = ctx?.chat?.[messageIndex];
+    if (!message || message.is_user || !message.mes) return 0;
+    if (processingMessages.has(messageIndex)) return 0;
+
+    // Avoid duplicating auto-generated images if this message already has an inline card (unless manually forced)
+    if (!opts.forceManual && findInlineCardRanges(message.mes).length > 0) {
+        return 0;
+    }
+
+    const markerToken = String(s.markerToken || DEFAULT_MARKER_TOKEN).trim();
+    const { paragraphs, numberedText } = extractNumberedParagraphs(message.mes, markerToken);
+    if (!paragraphs.length || !numberedText) {
+        if (opts.forceManual) {
+            notify('info', '最新回复中未提取到可配图的正文段落');
+        }
+        return 0;
+    }
+
+    processingMessages.add(messageIndex);
+    isGenerating = true;
+    const profile = getActiveApiProfile();
+    const preset = getActivePreset();
+    const rawSz = parseSize(preset.recommendedSize, profile.width, profile.height);
+    const sz = normalizeLatentDimensions(rawSz.width, rawSz.height);
+
+    let placeholderHtml = '';
+    let finalPrompt = '';
+    let focusLabelText = '';
+    try {
+        updateFloatingIndicators('Tag生成AI 选位写词中...');
+        notify('info', '主模型生成完成，正在将完整正文发给 Tag生成AI 挑选最佳位置并撰写提示词...');
+
+        const picked = await selectSpotAndEnhancePromptWithLLM({
+            promptApi: s.promptApi,
+            numberedText,
+            promptSnippets: s.promptSnippets,
+            autoIncludePromptLibrary: s.autoIncludePromptLibrary !== false,
+            systemPrompt: preset.systemPrompt,
+            useChatContext: s.llmUseChatContext,
+            contextMessages: s.llmContextMessages,
+            messageIndex,
+        });
+
+        if (!picked?.prompt) {
+            throw new Error('Tag生成AI 未返回有效的生图提示词');
+        }
+
+        const { insertPos, chosenParagraph } = resolveAutoInsertOffset(message.mes, paragraphs, {
+            paragraphIndex: picked.paragraphIndex,
+            anchor: picked.anchor,
+        });
+        focusLabelText = picked.focus || (chosenParagraph ? `第 ${chosenParagraph.index} 段` : '');
+
+        finalPrompt = buildFinalPrompt(picked.prompt, preset, {
+            ...getActiveArtistStringOptions(),
+        });
+        const finalNeg = preset.negativePrompt || '';
+
+        const placeholderId = `cig_load_${Date.now().toString(36)}_auto`;
+        const focusDisplay = focusLabelText ? `：${focusLabelText.slice(0, 22)}` : '';
+        placeholderHtml = buildInlineLoadingCardHtml(placeholderId, `正在生成配图${focusDisplay}...`);
+
+        // Insert loading card right below the chosen paragraph in-place
+        message.mes = `${message.mes.slice(0, insertPos)}\n\n${placeholderHtml}\n\n${message.mes.slice(insertPos)}`;
+        syncMessageSwipe(message);
+        ctx.updateMessageBlock?.(messageIndex, message, { rerenderMessage: true });
+
+        updateFloatingIndicators('自动生图中...');
+        const result = await generateImage({
+            profile,
+            prompt: finalPrompt,
+            negativePrompt: finalNeg,
+            width: sz.width,
+            height: sz.height,
+            n: 1,
+        });
+
+        const savedUrl = await persistImageToServer(result.images[0], s.saveToServer);
+        const cleanAlt = (focusLabelText || finalPrompt).replace(/[\[\]\r\n]+/g, ' ').slice(0, 80);
+        const cardHtml = buildInlineImageCardHtml(savedUrl, cleanAlt);
+
+        const phIdx = message.mes.indexOf(placeholderHtml);
+        if (phIdx !== -1) {
+            message.mes = replaceMarkerRange(message.mes, phIdx, phIdx + placeholderHtml.length, cardHtml);
+        } else {
+            message.mes = `${message.mes}\n\n${cardHtml}\n\n`;
+        }
+
+        const fullProse = paragraphs.map(p => p.text).join('\n\n');
+        saveMessageSlotMeta(message, {
+            url: savedUrl,
+            finalPrompt,
+            sceneText: fullProse,
+            markerNote: focusLabelText,
+            width: result.request?.meta?.width ?? sz.width,
+            height: result.request?.meta?.height ?? sz.height,
+        });
+        syncMessageSwipe(message);
+
+        pushHistory({
+            url: savedUrl,
+            prompt: finalPrompt,
+            negativePrompt: finalNeg,
+            presetName: `${preset.name} (自动选位)`,
+            profileName: profile.name,
+            size: `${result.request?.meta?.width ?? sz.width}x${result.request?.meta?.height ?? sz.height}`,
+        });
+
+        ctx.updateMessageBlock?.(messageIndex, message, { rerenderMessage: true });
+        await ctx.saveChat?.();
+
+        const win = document.getElementById('cig_window');
+        if (win?.classList.contains('hidden')) {
+            unseenCount++;
+        }
+        notify('success', `已由 Tag生成AI 自动选位（${focusLabelText || '最佳段落'}）并插入配图`);
+        return 1;
+    } catch (err) {
+        if (placeholderHtml) {
+            const errHtml = buildInlineErrorCardHtml(err?.message || err);
+            const phIdx = message.mes.indexOf(placeholderHtml);
+            if (phIdx !== -1) {
+                message.mes = replaceMarkerRange(message.mes, phIdx, phIdx + placeholderHtml.length, errHtml);
+                saveMessageSlotMeta(message, {
+                    url: '',
+                    finalPrompt,
+                    sceneText: paragraphs.map(p => p.text).join('\n\n'),
+                    markerNote: focusLabelText,
+                    width: sz.width,
+                    height: sz.height,
+                });
+                syncMessageSwipe(message);
+                ctx.updateMessageBlock?.(messageIndex, message, { rerenderMessage: true });
+                await ctx.saveChat?.();
+            }
+        }
+        console.error('[CustomImageGen] 自动选位生图失败：', err);
+        notify('error', `自动选位生图失败：${err.message}`);
+        return 0;
+    } finally {
+        processingMessages.delete(messageIndex);
+        isGenerating = false;
+        updateFloatingIndicators();
+    }
+}
+
 async function processMessageMarkers(messageIndex, opts = {}) {
     const s = getSettings();
     if (!opts.forceManual && (!s.enabled || !s.autoDetectTag)) return 0;
+
+    // Route to Post-AI Auto-Spot mode when configured
+    if (s.autoTriggerMode === 'auto_post_ai') {
+        return await processMessageAutoPostAI(messageIndex, opts);
+    }
 
     const ctx = getCtx();
     const message = ctx?.chat?.[messageIndex];
@@ -2194,8 +2451,8 @@ async function processMessageMarkers(messageIndex, opts = {}) {
                 message.mes,
                 target.start,
                 target.end,
-                s.contextBeforeChars ?? 700,
-                s.contextAfterChars ?? 220,
+                s.contextBeforeChars ?? 8000,
+                s.contextAfterChars ?? 8000,
                 markerToken,
             );
 
@@ -3149,6 +3406,7 @@ function bindPanelEvents() {
         el.addEventListener('input', handler);
     };
     bindSetting('cig_enabled', 'enabled', Boolean, syncPromptInjection);
+    bindSetting('cig_auto_trigger_mode', 'autoTriggerMode', v => (v === 'auto_post_ai' ? 'auto_post_ai' : 'marker'), syncPromptInjection);
     bindSetting('cig_inject_prompt', 'injectPromptToChat', Boolean, syncPromptInjection);
     bindSetting('cig_auto_detect', 'autoDetectTag', Boolean);
     bindSetting('cig_marker_token', 'markerToken', v => String(v || DEFAULT_MARKER_TOKEN).trim() || DEFAULT_MARKER_TOKEN, syncPromptInjection);

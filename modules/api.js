@@ -1109,11 +1109,11 @@ export async function enhancePromptWithLLM({
     }
 
     if (recent) {
-        parts.push(`【前文参考（仅作场景与穿着连续性参考，勿把无关旧场景画进来）】\n${recent.slice(-2400)}`);
+        parts.push(`【前文参考（仅作场景与穿着连续性参考，勿把无关旧场景画进来）】\n${recent.slice(-3600)}`);
     }
 
     if (sourceText && sourceText.trim()) {
-        parts.push(`【当前正文与配图位置】\n${sourceText.trim()}`);
+        parts.push(`【当前完整正文与配图位置】\n${sourceText.trim()}`);
     }
 
     if (markerNote && markerNote.trim()) {
@@ -1125,9 +1125,9 @@ export async function enhancePromptWithLLM({
         String(systemPrompt || '').trim(),
         [
             '补充硬性约束（仅内部思考，严禁输出思考过程）：',
-            '1. 严格遵循上方预设的写作规则组织提示词；不要擅自添加画风流派词或 @artist 画师标签（画风统一由画师串功能单独控制）。',
-            '2. 开头明确人数与性别英文 Tag；若为同人角色，角色名与作品名必须使用标准英文 Danbooru Tag 形式（禁止自然语言如 "X from Y"），并尽可能还原原作外貌与身形（当前穿搭以正文/档案为准）。',
-            '3. 若提供了【参考提示词库】，尽可能优先复用库内的动漫角色/作品 Tag 与官方 MOSS 表达；库中无对应表达再自己写。',
+            '1. 严格遵循上方预设的写作规则与题材优先级（露骨直接 NSFW 场景 ＞ 值得注意女角色特写 ＞ 战斗场景 ＞ 尽可能不画 User）；不要擅自添加画风流派词或 @artist 画师标签（画风统一由画师串功能单独控制）。',
+            '2. 开头明确人数与性别英文 Tag；若为同人角色，角色名与作品名必须使用标准英文 Danbooru Tag 形式（禁止自然语言如 "X from Y"），并尽可能还原原作外貌与身形（当前穿搭以正文为准）。',
+            '3. 若提供了【参考提示词库】，尽可能优先复用库内的 NSFW 词库、动漫角色/作品 Tag 与官方 MOSS 表达；库中无对应表达再自己写。',
             `4. 只输出最终可直接送入生图 API 的提示词正文，严格不超过 ${LATENT_MAX_PROMPT_CHARS} 字符，严禁输出 Step、思维链、标题或代码块。`,
         ].join('\n'),
     ].filter(Boolean).join('\n\n');
@@ -1139,6 +1139,126 @@ export async function enhancePromptWithLLM({
         signal,
     });
     return truncatePromptCleanly(rawOutput, LATENT_MAX_PROMPT_CHARS);
+}
+
+/**
+ * Parse structured PARAGRAPH / ANCHOR / FOCUS / PROMPT output (with JSON fallback) from Tag生成AI.
+ * @param {string} raw
+ * @returns {{ paragraphIndex: number, anchor: string, focus: string, prompt: string }}
+ */
+export function parseAutoSpotResponse(raw) {
+    const cleaned = String(raw || '')
+        .replace(/<think>[\s\S]*?<\/think>/gi, '')
+        .replace(/```[a-z]*\s*/gi, '')
+        .replace(/```/g, '')
+        .trim();
+
+    // 1. Try JSON if the model returned a JSON object
+    if (cleaned.startsWith('{')) {
+        try {
+            const obj = JSON.parse(cleaned);
+            const p = String(obj.prompt || obj.image_prompt || '').trim();
+            if (p) {
+                return {
+                    paragraphIndex: Number(obj.paragraphIndex || obj.paragraph_index || obj.paragraph || 0) || 0,
+                    anchor: String(obj.anchor || obj.quote || '').trim(),
+                    focus: String(obj.focus || obj.title || '').trim(),
+                    prompt: truncatePromptCleanly(p, LATENT_MAX_PROMPT_CHARS),
+                };
+            }
+        } catch {
+            // fall through to line-protocol parser
+        }
+    }
+
+    const pMatch = cleaned.match(/^\s*PARAGRAPH\s*[:：]\s*\[?P?(\d+)\]?/im);
+    const aMatch = cleaned.match(/^\s*ANCHOR\s*[:：]\s*(.+)$/im);
+    const fMatch = cleaned.match(/^\s*FOCUS\s*[:：]\s*(.+)$/im);
+    const promptMatch = cleaned.match(/^\s*PROMPT\s*[:：]\s*([\s\S]+)$/im);
+
+    const paragraphIndex = pMatch ? Number(pMatch[1]) || 0 : 0;
+    const anchor = aMatch ? aMatch[1].trim().replace(/^["'“”]+|["'“”]+$/g, '') : '';
+    const focus = fMatch ? fMatch[1].trim().replace(/^["'“”]+|["'“”]+$/g, '').slice(0, 26) : '';
+    const promptBody = promptMatch ? promptMatch[1].trim() : cleaned;
+
+    return {
+        paragraphIndex,
+        anchor,
+        focus,
+        prompt: truncatePromptCleanly(promptBody, LATENT_MAX_PROMPT_CHARS),
+    };
+}
+
+/**
+ * Post-AI auto-spot mode: send the FULL numbered story prose to Tag生成AI, let it pick the single
+ * highest-priority paragraph (Explicit NSFW > Notable Female Close-up > Battle > Avoid User)
+ * and generate the final image prompt in one call.
+ * @param {object} params
+ * @returns {Promise<{ paragraphIndex: number, anchor: string, focus: string, prompt: string }>}
+ */
+export async function selectSpotAndEnhancePromptWithLLM({
+    promptApi,
+    numberedText,
+    promptSnippets = [],
+    autoIncludePromptLibrary = true,
+    systemPrompt,
+    useChatContext = true,
+    contextMessages = 4,
+    messageIndex = null,
+    signal,
+}) {
+    const ctx = getCtx();
+    const parts = [];
+
+    let recent = '';
+    if (useChatContext && ctx && Array.isArray(ctx.chat) && ctx.chat.length > 0 && contextMessages > 0) {
+        const endIdx = messageIndex !== null && messageIndex >= 0
+            ? Math.min(ctx.chat.length, messageIndex)
+            : ctx.chat.length;
+        const startIdx = Math.max(0, endIdx - contextMessages);
+        recent = ctx.chat
+            .slice(startIdx, endIdx)
+            .filter(m => m && m.mes)
+            .map(m => `${m.name || (m.is_user ? ctx.name1 : ctx.name2) || 'Speaker'}: ${String(m.mes).replace(/!\[[^\]]*\]\([^)]+\)/g, '').replace(/<[^>]+>/g, '').trim()}`)
+            .filter(Boolean)
+            .join('\n\n');
+    }
+
+    if (autoIncludePromptLibrary && Array.isArray(promptSnippets) && promptSnippets.length > 0) {
+        const selected = selectRelevantPromptSnippets(promptSnippets);
+        const libraryText = formatPromptLibraryForLLM(selected);
+        if (libraryText) {
+            console.info(`[CustomImageGen] 自动选位模式：已向 Tag生成AI 全量发送 ${selected.length} 条已启用提示词库（约 ${estimateTokenCount(libraryText)} tok）`);
+            parts.push(`【参考提示词库（共 ${selected.length} 条已启用词条，全部提供；请优先复用库内 NSFW 词库、动漫角色/作品 Tag 与官方 MOSS 表达）】\n${libraryText}`);
+        }
+    }
+
+    if (recent) {
+        parts.push(`【前文参考（仅作场景与穿着连续性参考，勿把无关旧场景画进来）】\n${recent.slice(-3600)}`);
+    }
+
+    parts.push(`【当前完整正文（已按段落编号 [P1] [P2] ...，请通读全文并挑选最适合插图的单个段落）】\n${String(numberedText || '').trim()}`);
+
+    const sys = [
+        String(systemPrompt || '').trim(),
+        [
+            '# 自动选位与输出协议（必须严格遵守，覆盖上方“只输出正文”的输出格式）',
+            '你需要在通读【当前完整正文】后，按「T1 露骨直接 NSFW 场景 ＞ T2 值得注意女角色特写 ＞ T3 战斗场景 ＞ T4 尽可能不画 User」的绝对优先级，挑选**最值得配图的 1 个段落位置**，并紧扣该段落与全文语境写出最终英文生图提示词。',
+            '请严格按以下 4 行格式输出（严禁输出 Markdown 代码块、解释文字或思考过程）：',
+            'PARAGRAPH: <所选段落的数字编号，例如 6>',
+            'ANCHOR: <从该所选段落中原样摘抄的 8~20 字连续原文片段，用于精确定位插图位置>',
+            'FOCUS: <该配图画面的简短中文概括，6~16字>',
+            `PROMPT: <最终可直接送入生图 API 的单段英文提示词正文，严格不超过 ${LATENT_MAX_PROMPT_CHARS} 字符，严禁包含画风词或 @artist 标签>`,
+        ].join('\n'),
+    ].filter(Boolean).join('\n\n');
+
+    const rawOutput = await callPromptLLM({
+        promptApi: promptApi || { mode: PROMPT_API_MODES.SILLYTAVERN },
+        systemPrompt: sys,
+        userPrompt: parts.join('\n\n'),
+        signal,
+    });
+    return parseAutoSpotResponse(rawOutput);
 }
 
 /**
