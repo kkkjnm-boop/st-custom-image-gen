@@ -84,6 +84,7 @@
     backdrop-filter: blur(20px);
     -webkit-backdrop-filter: blur(20px);
     overflow: hidden;
+    overflow: clip;
     resize: both;
     box-sizing: border-box;
     text-align: left;
@@ -1434,6 +1435,7 @@
 
 /* Modern iOS-style Toggle Switch */
 .cig-window .cig-switch-label {
+    position: relative;
     display: inline-flex;
     align-items: center;
     gap: 7px;
@@ -1441,13 +1443,24 @@
     user-select: none;
     font-size: 0.85em;
     margin: 0;
+    flex-shrink: 0;
 }
 
 .cig-window .cig-switch-input {
-    position: absolute;
-    opacity: 0;
-    width: 1px;
-    height: 1px;
+    position: absolute !important;
+    inset: 0 !important;
+    opacity: 0 !important;
+    width: 100% !important;
+    height: 100% !important;
+    min-width: 0 !important;
+    min-height: 0 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    border: 0 !important;
+    transform: none !important;
+    box-shadow: none !important;
+    appearance: none !important;
+    -webkit-appearance: none !important;
     pointer-events: none;
 }
 
@@ -1458,8 +1471,12 @@
     border-radius: 999px;
     background: rgba(255, 255, 255, 0.18);
     border: 1px solid rgba(255, 255, 255, 0.18);
-    transition: background 0.18s ease, border-color 0.18s ease;
+    transition: background 0.18s ease, border-color 0.18s ease, box-shadow 0.15s ease;
     flex-shrink: 0;
+}
+
+.cig-window .cig-switch-input:focus-visible + .cig-switch-track {
+    box-shadow: 0 0 0 2px rgba(91, 141, 239, 0.55);
 }
 
 .cig-window .cig-switch-track::after {
@@ -1562,6 +1579,7 @@
 
 /* Refined Library Snippet Cards (AI-only toggle cards) */
 .cig-window .cig-snippet-list {
+    position: relative;
     display: flex;
     flex-direction: column;
     gap: 8px;
@@ -1571,6 +1589,7 @@
 }
 
 .cig-window .cig-snippet-card {
+    position: relative;
     border-radius: 11px;
     padding: 9px 11px;
     background: var(--cig-surface);
