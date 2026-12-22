@@ -47,7 +47,7 @@ import {
 } from './modules/api.js';
 
 const INJECT_PROMPT_KEY = 'cig_auto_tag_inject';
-const EXT_VERSION = '1.8.9';
+const EXT_VERSION = '1.8.10';
 const FAB_ICON_SVG = `<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18.37 2.63 14 7l-1.59-1.59a2 2 0 0 0-2.82 0L8 7l9 9 1.59-1.59a2 2 0 0 0 0-2.82L17 10l4.37-4.37a2.12 2.12 0 1 0-3-3Z"/><path d="M9 8c-2 3-4 3.5-7 4l8 10c2-1 6-5 6-7"/><path d="M14.5 17.5 4.5 15"/></svg>`;
 
 let initialized = false;
@@ -1609,15 +1609,15 @@ function renderSnippetList() {
                 <div class="cig-snippet-card${isEnabled ? '' : ' is-disabled'}" data-snip-id="${escapeHtml(item.id)}">
                     <div class="cig-snippet-header">
                         <span class="cig-snippet-title" title="${escapeHtml(item.title)}">${escapeHtml(item.title)}</span>
-                        <div class="cig-row" style="gap:6px;flex-shrink:0;">
-                            <span class="cig-snippet-tok" title="该词条发给Tag生成AI 的预估 Token 数">~${formatTokenCount(itemTokens)} tok</span>
-                            ${customMark}
-                            <span class="cig-snippet-badge">${escapeHtml(item.category || '自定义')}</span>
-                            <label class="cig-switch-label" title="开启后将自动提供给Tag生成AI 参考复用">
-                                <input type="checkbox" class="cig-switch-input" data-snip-toggle="1" ${isEnabled ? 'checked' : ''} />
-                                <span class="cig-switch-track"></span>
-                            </label>
-                        </div>
+                        <label class="cig-switch-label cig-snippet-switch" title="开启后将自动提供给Tag生成AI 参考复用">
+                            <input type="checkbox" class="cig-switch-input" data-snip-toggle="1" ${isEnabled ? 'checked' : ''} />
+                            <span class="cig-switch-track"></span>
+                        </label>
+                    </div>
+                    <div class="cig-snippet-meta">
+                        <span class="cig-snippet-tok" title="该词条发给Tag生成AI 的预估 Token 数">~${formatTokenCount(itemTokens)} tok</span>
+                        ${customMark}
+                        <span class="cig-snippet-badge">${escapeHtml(item.category || '自定义')}</span>
                     </div>
                     <div class="cig-snippet-text" title="双击可快速编辑">${escapeHtml(item.prompt)}</div>
                     <div class="cig-snippet-actions" style="justify-content:flex-end;">

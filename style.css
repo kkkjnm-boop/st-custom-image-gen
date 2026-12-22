@@ -566,17 +566,33 @@
 
 .cig-window .cig-snippet-header {
     display: flex;
-    align-items: center;
+    align-items: flex-start;
     justify-content: space-between;
-    gap: 6px;
+    gap: 10px;
 }
 
 .cig-window .cig-snippet-title {
+    flex: 1 1 auto;
+    min-width: 0;
     font-weight: 600;
-    font-size: 0.86em;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    font-size: 0.9em;
+    line-height: 1.4;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+}
+
+.cig-window .cig-snippet-switch {
+    flex-shrink: 0;
+    margin-top: 2px;
+}
+
+.cig-window .cig-snippet-meta {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 5px;
+    margin-top: 1px;
 }
 
 .cig-window .cig-snippet-badge {
