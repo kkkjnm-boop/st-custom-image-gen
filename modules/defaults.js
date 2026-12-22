@@ -7,7 +7,7 @@ export const EXTENSION_FOLDER = 'third-party/st-custom-image-gen';
 export const LATENT_NOVELAI_BASE_URL = 'https://latent.moe/api/novelai';
 export const LATENT_NOVELAI_ENDPOINT = 'https://latent.moe/api/novelai/ai/generate-image';
 export const LATENT_MAX_PROMPT_CHARS = 2000;
-export const MOSS_LIBRARY_VERSION = 12;
+export const MOSS_LIBRARY_VERSION = 13;
 export const LATENT_RESOLUTIONS = Object.freeze({
     square: Object.freeze({ width: 1024, height: 1024, label: '1:1 (1024×1024)' }),
     portrait: Object.freeze({ width: 928, height: 1536, label: '竖图 (928×1536)' }),
