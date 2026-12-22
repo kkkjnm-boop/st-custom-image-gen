@@ -7,7 +7,7 @@
     "js": "index.js",
     "css": "style.css",
     "author": "Custom",
-    "version": "1.8.7",
+    "version": "1.8.8",
     "homePage": "https://github.com/kkkjnm-boop/st-custom-image-gen",
     "auto_update": false,
     "minimum_client_version": "1.10.0",

@@ -7,6 +7,7 @@
 
 import { CHARACTER_APPEARANCES } from './character-appearances.js';
 import { ANIME_BATCH7_SNIPPETS } from './anime-batch7.js';
+import { ANIME_BATCH8_SNIPPETS } from './anime-batch8.js';
 
 function makeAnimeTagSnippet({ id, cnTitle, seriesTag, aliases = [], characters = [] }) {
     const charEntries = [];
@@ -3089,4 +3090,5 @@ export const ANIME_TAG_SNIPPETS = [
         ],
     }),
     ...ANIME_BATCH7_SNIPPETS,
+    ...ANIME_BATCH8_SNIPPETS,
 ];
