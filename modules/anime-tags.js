@@ -6,6 +6,7 @@
  */
 
 import { CHARACTER_APPEARANCES } from './character-appearances.js';
+import { ANIME_BATCH7_SNIPPETS } from './anime-batch7.js';
 
 function makeAnimeTagSnippet({ id, cnTitle, seriesTag, aliases = [], characters = [] }) {
     const charEntries = [];
@@ -3087,4 +3088,5 @@ export const ANIME_TAG_SNIPPETS = [
             ['takanashi sei', '小鸟游圣 (seijo no maryoku wa bannou desu)', 'slender, medium breasts, long chestnut-brown hair in low ponytail, glasses, amber eyes'],
         ],
     }),
+    ...ANIME_BATCH7_SNIPPETS,
 ];
