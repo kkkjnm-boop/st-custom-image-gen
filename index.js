@@ -47,7 +47,7 @@ import {
 } from './modules/api.js';
 
 const INJECT_PROMPT_KEY = 'cig_auto_tag_inject';
-const EXT_VERSION = '1.8.11';
+const EXT_VERSION = '1.8.12';
 const FAB_ICON_SVG = `<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18.37 2.63 14 7l-1.59-1.59a2 2 0 0 0-2.82 0L8 7l9 9 1.59-1.59a2 2 0 0 0 0-2.82L17 10l4.37-4.37a2.12 2.12 0 1 0-3-3Z"/><path d="M9 8c-2 3-4 3.5-7 4l8 10c2-1 6-5 6-7"/><path d="M14.5 17.5 4.5 15"/></svg>`;
 
 let initialized = false;
@@ -697,7 +697,12 @@ function saveMessageSlotMeta(message, meta) {
     if (!Array.isArray(message.extra.cigSlots)) {
         message.extra.cigSlots = [];
     }
-    const idx = message.extra.cigSlots.findIndex(x => x && meta.prevUrl && x.url === meta.prevUrl);
+    let idx = meta.prevUrl
+        ? message.extra.cigSlots.findIndex(x => x && x.url === meta.prevUrl)
+        : -1;
+    if (idx === -1 && Number.isInteger(meta.slotIndex) && meta.slotIndex >= 0 && meta.slotIndex < message.extra.cigSlots.length) {
+        idx = meta.slotIndex;
+    }
     const record = {
         url: meta.url || '',
         finalPrompt: meta.finalPrompt || '',
@@ -712,6 +717,180 @@ function saveMessageSlotMeta(message, meta) {
     } else {
         message.extra.cigSlots.push(record);
     }
+}
+
+function replaceCardInMessageText(rawText, { placeholderHtml = '', slotId = '', prevUrl = '', cardIndex = -1, replacement = '', fallbackToEnd = false } = {}) {
+    const src = String(rawText || '');
+    if (placeholderHtml) {
+        const phIdx = src.indexOf(placeholderHtml);
+        if (phIdx !== -1) {
+            return { text: replaceMarkerRange(src, phIdx, phIdx + placeholderHtml.length, replacement), replaced: true };
+        }
+    }
+    const ranges = findInlineCardRanges(src);
+    let target = null;
+    if (slotId) {
+        target = ranges.find(r => r.raw.includes(slotId)) || null;
+    }
+    if (!target && prevUrl) {
+        const escapedPrev = escapeHtml(prevUrl);
+        target = ranges.find(r => r.raw.includes(prevUrl) || r.raw.includes(escapedPrev)) || null;
+    }
+    if (!target && Number.isInteger(cardIndex) && cardIndex >= 0 && cardIndex < ranges.length) {
+        target = ranges[cardIndex];
+    }
+    if (target) {
+        return { text: replaceMarkerRange(src, target.start, target.end, replacement), replaced: true };
+    }
+    if (fallbackToEnd) {
+        return { text: `${src}\n\n${replacement}\n\n`, replaced: true };
+    }
+    return { text: src, replaced: false };
+}
+
+function escapeAttrSelector(value) {
+    if (typeof CSS !== 'undefined' && typeof CSS.escape === 'function') {
+        return CSS.escape(String(value));
+    }
+    return String(value).replace(/["\\]/g, '\\$&');
+}
+
+function querySlotInElement(root, slotId) {
+    if (!root || !slotId) return null;
+    const rawSel = `[id="${escapeAttrSelector(slotId)}"]`;
+    const customSel = `[id="${escapeAttrSelector(`custom-${slotId}`)}"]`;
+    return root.querySelector(`${rawSel}, ${customSel}`);
+}
+
+function findInlineCardElementInDom(messageIndex, { slotId = '', prevUrl = '', cardIndex = -1 } = {}) {
+    const mesEl = document.querySelector(`.mes[mesid="${messageIndex}"]`);
+    if (!mesEl) return null;
+    const cards = [...mesEl.querySelectorAll('.cig-inline-card, .custom-cig-inline-card')];
+    if (slotId) {
+        const bySlot = cards.find(c => Boolean(querySlotInElement(c, slotId)));
+        if (bySlot) return bySlot;
+    }
+    if (prevUrl) {
+        const byUrl = cards.find(c => {
+            const img = c.querySelector('img');
+            return img && (img.getAttribute('src') === prevUrl || img.currentSrc === prevUrl);
+        });
+        if (byUrl) return byUrl;
+    }
+    if (Number.isInteger(cardIndex) && cardIndex >= 0 && cardIndex < cards.length) {
+        return cards[cardIndex];
+    }
+    return null;
+}
+
+function ensureInlineCardDomState(messageIndex, opts = {}) {
+    const { slotId = '', prevUrl = '', cardIndex = -1, cardHtml = '', displayImageUrl = '', displayAlt = '', loadingLabel = '', errMsg = '' } = opts;
+    const mesEl = document.querySelector(`.mes[mesid="${messageIndex}"]`);
+    if (!mesEl) return;
+
+    if (displayImageUrl) {
+        const alreadyShown = [...mesEl.querySelectorAll('.cig-inline-card img, .custom-cig-inline-card img')].some(
+            img => img.getAttribute('src') === displayImageUrl,
+        );
+        if (alreadyShown) return;
+    } else if (slotId && loadingLabel) {
+        if (querySlotInElement(mesEl, slotId)) return;
+    } else if (errMsg) {
+        const errEl = mesEl.querySelector('.cig-inline-error, .custom-cig-inline-error');
+        if (errEl && errEl.textContent?.includes(String(errMsg).slice(0, 24))) return;
+    }
+
+    const cardEl = findInlineCardElementInDom(messageIndex, { slotId, prevUrl, cardIndex });
+    if (cardEl && cardHtml) {
+        const tpl = document.createElement('template');
+        tpl.innerHTML = cardHtml.trim();
+        const nextCard = tpl.content.firstElementChild;
+        if (nextCard) {
+            // Preserve custom- class convention if host DOMPurify strips raw class names
+            if (cardEl.classList.contains('custom-cig-inline-card')) {
+                nextCard.classList.add('custom-cig-inline-card');
+                nextCard.querySelectorAll('[class]').forEach(el => {
+                    for (const cls of [...el.classList]) {
+                        if (cls.startsWith('cig-') && !el.classList.contains(`custom-${cls}`)) {
+                            el.classList.add(`custom-${cls}`);
+                        }
+                    }
+                });
+            }
+            if (displayImageUrl) {
+                const newImg = nextCard.querySelector('img');
+                if (newImg) {
+                    newImg.setAttribute('src', displayImageUrl);
+                    newImg.setAttribute('alt', displayAlt || '');
+                }
+            }
+            cardEl.replaceWith(nextCard);
+        }
+    }
+}
+
+function commitInlineCardUpdate(messageIndex, fallbackMessage, opts = {}) {
+    const ctx = getCtx();
+    const liveMessage = ctx?.chat?.[messageIndex] || fallbackMessage;
+    if (!liveMessage) return null;
+
+    const {
+        placeholderHtml = '',
+        slotId = '',
+        prevUrl = '',
+        cardIndex = -1,
+        cardHtml = '',
+        fallbackToEnd = true,
+        slotMeta = null,
+        displayImageUrl = '',
+        displayAlt = '',
+        loadingLabel = '',
+        errMsg = '',
+    } = opts;
+
+    const mesRes = replaceCardInMessageText(liveMessage.mes, {
+        placeholderHtml,
+        slotId,
+        prevUrl,
+        cardIndex,
+        replacement: cardHtml,
+        fallbackToEnd,
+    });
+    liveMessage.mes = mesRes.text;
+
+    // SillyTavern renders extra.display_text instead of mes when present (e.g. translation / card scripts)
+    if (typeof liveMessage.extra?.display_text === 'string' && liveMessage.extra.display_text.length > 0) {
+        const dispRes = replaceCardInMessageText(liveMessage.extra.display_text, {
+            placeholderHtml,
+            slotId,
+            prevUrl,
+            cardIndex,
+            replacement: cardHtml,
+            fallbackToEnd: false,
+        });
+        if (dispRes.replaced) {
+            liveMessage.extra.display_text = dispRes.text;
+        }
+    }
+
+    if (slotMeta) {
+        saveMessageSlotMeta(liveMessage, { ...slotMeta, slotIndex: cardIndex });
+    }
+    syncMessageSwipe(liveMessage);
+    ctx?.updateMessageBlock?.(messageIndex, liveMessage, { rerenderMessage: true });
+
+    // Guarantee visible DOM reflects the latest card even if host rerender was skipped or overridden
+    ensureInlineCardDomState(messageIndex, {
+        slotId,
+        prevUrl,
+        cardIndex,
+        cardHtml,
+        displayImageUrl,
+        displayAlt,
+        loadingLabel,
+        errMsg,
+    });
+    return liveMessage;
 }
 
 function findSlotMetaForCard(message, imgSrc, cardIndex) {
@@ -754,7 +933,8 @@ async function regenerateInlineCard(messageIndex, cardEl, mode = 'image_only') {
     const ranges = findInlineCardRanges(message.mes);
     let targetRange = null;
     if (prevUrl) {
-        targetRange = ranges.find(r => r.raw.includes(prevUrl) || r.raw.includes(escapeHtml(prevUrl))) || null;
+        const escapedPrev = escapeHtml(prevUrl);
+        targetRange = ranges.find(r => r.raw.includes(prevUrl) || r.raw.includes(escapedPrev)) || null;
     }
     if (!targetRange && cardIndex >= 0 && cardIndex < ranges.length) {
         targetRange = ranges[cardIndex];
@@ -789,9 +969,14 @@ async function regenerateInlineCard(messageIndex, cardEl, mode = 'image_only') {
 
     isGenerating = true;
     processingMessages.add(messageIndex);
-    message.mes = replaceMarkerRange(message.mes, targetRange.start, targetRange.end, placeholderHtml);
-    syncMessageSwipe(message);
-    ctx.updateMessageBlock?.(messageIndex, message, { rerenderMessage: true });
+    commitInlineCardUpdate(messageIndex, message, {
+        prevUrl,
+        cardIndex,
+        cardHtml: placeholderHtml,
+        fallbackToEnd: false,
+        slotId,
+        loadingLabel,
+    });
 
     try {
         let finalPrompt = savedMeta?.finalPrompt || '';
@@ -831,22 +1016,25 @@ async function regenerateInlineCard(messageIndex, cardEl, mode = 'image_only') {
         const cleanAlt = (markerNote || finalPrompt).replace(/[\[\]\r\n]+/g, ' ').slice(0, 80);
         const cardHtml = buildInlineImageCardHtml(savedUrl, cleanAlt);
 
-        const phIdx = message.mes.indexOf(placeholderHtml);
-        if (phIdx !== -1) {
-            message.mes = replaceMarkerRange(message.mes, phIdx, phIdx + placeholderHtml.length, cardHtml);
-        } else {
-            message.mes = `${message.mes}\n\n${cardHtml}\n\n`;
-        }
-        saveMessageSlotMeta(message, {
+        commitInlineCardUpdate(messageIndex, message, {
+            placeholderHtml,
+            slotId,
             prevUrl,
-            url: savedUrl,
-            finalPrompt,
-            sceneText,
-            markerNote,
-            width: result.request?.meta?.width ?? sz.width,
-            height: result.request?.meta?.height ?? sz.height,
+            cardIndex,
+            cardHtml,
+            fallbackToEnd: true,
+            displayImageUrl: savedUrl,
+            displayAlt: cleanAlt,
+            slotMeta: {
+                prevUrl,
+                url: savedUrl,
+                finalPrompt,
+                sceneText,
+                markerNote,
+                width: result.request?.meta?.width ?? sz.width,
+                height: result.request?.meta?.height ?? sz.height,
+            },
         });
-        syncMessageSwipe(message);
 
         pushHistory({
             url: savedUrl,
@@ -857,19 +1045,22 @@ async function regenerateInlineCard(messageIndex, cardEl, mode = 'image_only') {
             size: `${result.request?.meta?.width ?? sz.width}x${result.request?.meta?.height ?? sz.height}`,
         });
 
-        ctx.updateMessageBlock?.(messageIndex, message, { rerenderMessage: true });
-        await ctx.saveChat?.();
+        await ctx?.saveChat?.();
         notify('success', needPromptRegen ? '已重新生成提示词并完成重绘' : '已重新生成配图');
     } catch (err) {
-        const errHtml = buildInlineErrorCardHtml(err?.message || err);
-        const phIdx = message.mes.indexOf(placeholderHtml);
-        if (phIdx !== -1) {
-            message.mes = replaceMarkerRange(message.mes, phIdx, phIdx + placeholderHtml.length, errHtml);
-            syncMessageSwipe(message);
-            ctx.updateMessageBlock?.(messageIndex, message, { rerenderMessage: true });
-            await ctx.saveChat?.();
-        }
-        notify('error', `重绘失败：${err?.message || err}`);
+        const errMsg = err?.message || String(err);
+        const errHtml = buildInlineErrorCardHtml(errMsg);
+        commitInlineCardUpdate(messageIndex, message, {
+            placeholderHtml,
+            slotId,
+            prevUrl,
+            cardIndex,
+            cardHtml: errHtml,
+            fallbackToEnd: false,
+            errMsg,
+        });
+        await ctx?.saveChat?.();
+        notify('error', `重绘失败：${errMsg}`);
     } finally {
         processingMessages.delete(messageIndex);
         isGenerating = false;
@@ -2288,6 +2479,7 @@ async function processMessageAutoPostAI(messageIndex, opts = {}) {
     const sz = normalizeLatentDimensions(rawSz.width, rawSz.height);
 
     let placeholderHtml = '';
+    let activePlaceholderId = '';
     let finalPrompt = '';
     let focusLabelText = '';
     try {
@@ -2323,6 +2515,7 @@ async function processMessageAutoPostAI(messageIndex, opts = {}) {
         const placeholderId = `cig_load_${Date.now().toString(36)}_auto`;
         const focusDisplay = focusLabelText ? `：${focusLabelText.slice(0, 22)}` : '';
         placeholderHtml = buildInlineLoadingCardHtml(placeholderId, `正在生成配图${focusDisplay}...`);
+        activePlaceholderId = placeholderId;
 
         // Insert loading card right below the chosen paragraph in-place
         message.mes = `${message.mes.slice(0, insertPos)}\n\n${placeholderHtml}\n\n${message.mes.slice(insertPos)}`;
@@ -2342,24 +2535,24 @@ async function processMessageAutoPostAI(messageIndex, opts = {}) {
         const savedUrl = await persistImageToServer(result.images[0], s.saveToServer);
         const cleanAlt = (focusLabelText || finalPrompt).replace(/[\[\]\r\n]+/g, ' ').slice(0, 80);
         const cardHtml = buildInlineImageCardHtml(savedUrl, cleanAlt);
-
-        const phIdx = message.mes.indexOf(placeholderHtml);
-        if (phIdx !== -1) {
-            message.mes = replaceMarkerRange(message.mes, phIdx, phIdx + placeholderHtml.length, cardHtml);
-        } else {
-            message.mes = `${message.mes}\n\n${cardHtml}\n\n`;
-        }
-
         const fullProse = paragraphs.map(p => p.text).join('\n\n');
-        saveMessageSlotMeta(message, {
-            url: savedUrl,
-            finalPrompt,
-            sceneText: fullProse,
-            markerNote: focusLabelText,
-            width: result.request?.meta?.width ?? sz.width,
-            height: result.request?.meta?.height ?? sz.height,
+
+        commitInlineCardUpdate(messageIndex, message, {
+            placeholderHtml,
+            slotId: activePlaceholderId,
+            cardHtml,
+            fallbackToEnd: true,
+            displayImageUrl: savedUrl,
+            displayAlt: cleanAlt,
+            slotMeta: {
+                url: savedUrl,
+                finalPrompt,
+                sceneText: fullProse,
+                markerNote: focusLabelText,
+                width: result.request?.meta?.width ?? sz.width,
+                height: result.request?.meta?.height ?? sz.height,
+            },
         });
-        syncMessageSwipe(message);
 
         pushHistory({
             url: savedUrl,
@@ -2370,8 +2563,7 @@ async function processMessageAutoPostAI(messageIndex, opts = {}) {
             size: `${result.request?.meta?.width ?? sz.width}x${result.request?.meta?.height ?? sz.height}`,
         });
 
-        ctx.updateMessageBlock?.(messageIndex, message, { rerenderMessage: true });
-        await ctx.saveChat?.();
+        await ctx?.saveChat?.();
 
         const win = document.getElementById('cig_window');
         if (win?.classList.contains('hidden')) {
@@ -2381,22 +2573,24 @@ async function processMessageAutoPostAI(messageIndex, opts = {}) {
         return 1;
     } catch (err) {
         if (placeholderHtml) {
-            const errHtml = buildInlineErrorCardHtml(err?.message || err);
-            const phIdx = message.mes.indexOf(placeholderHtml);
-            if (phIdx !== -1) {
-                message.mes = replaceMarkerRange(message.mes, phIdx, phIdx + placeholderHtml.length, errHtml);
-                saveMessageSlotMeta(message, {
+            const errMsg = err?.message || String(err);
+            const errHtml = buildInlineErrorCardHtml(errMsg);
+            commitInlineCardUpdate(messageIndex, message, {
+                placeholderHtml,
+                slotId: activePlaceholderId,
+                cardHtml: errHtml,
+                fallbackToEnd: false,
+                errMsg,
+                slotMeta: {
                     url: '',
                     finalPrompt,
                     sceneText: paragraphs.map(p => p.text).join('\n\n'),
                     markerNote: focusLabelText,
                     width: sz.width,
                     height: sz.height,
-                });
-                syncMessageSwipe(message);
-                ctx.updateMessageBlock?.(messageIndex, message, { rerenderMessage: true });
-                await ctx.saveChat?.();
-            }
+                },
+            });
+            await ctx?.saveChat?.();
         }
         console.error('[CustomImageGen] 自动选位生图失败：', err);
         notify('error', `自动选位生图失败：${err.message}`);
@@ -2501,22 +2695,22 @@ async function processMessageMarkers(messageIndex, opts = {}) {
                 const cleanAlt = (target.note || finalPrompt).replace(/[\[\]\r\n]+/g, ' ').slice(0, 80);
                 const cardHtml = buildInlineImageCardHtml(savedUrl, cleanAlt);
 
-                // Swap the loading placeholder in-place with the generated clickable image card + regen action bar
-                const phIdx = message.mes.indexOf(placeholderHtml);
-                if (phIdx !== -1) {
-                    message.mes = replaceMarkerRange(message.mes, phIdx, phIdx + placeholderHtml.length, cardHtml);
-                } else {
-                    message.mes = `${message.mes}\n\n${cardHtml}\n\n`;
-                }
-                saveMessageSlotMeta(message, {
-                    url: savedUrl,
-                    finalPrompt,
-                    sceneText,
-                    markerNote: target.note || '',
-                    width: result.request?.meta?.width ?? sz.width,
-                    height: result.request?.meta?.height ?? sz.height,
+                commitInlineCardUpdate(messageIndex, message, {
+                    placeholderHtml,
+                    slotId: placeholderId,
+                    cardHtml,
+                    fallbackToEnd: true,
+                    displayImageUrl: savedUrl,
+                    displayAlt: cleanAlt,
+                    slotMeta: {
+                        url: savedUrl,
+                        finalPrompt,
+                        sceneText,
+                        markerNote: target.note || '',
+                        width: result.request?.meta?.width ?? sz.width,
+                        height: result.request?.meta?.height ?? sz.height,
+                    },
                 });
-                syncMessageSwipe(message);
 
                 pushHistory({
                     url: savedUrl,
@@ -2527,8 +2721,7 @@ async function processMessageMarkers(messageIndex, opts = {}) {
                     size: `${result.request?.meta?.width ?? sz.width}x${result.request?.meta?.height ?? sz.height}`,
                 });
 
-                ctx.updateMessageBlock?.(messageIndex, message, { rerenderMessage: true });
-                await ctx.saveChat?.();
+                await ctx?.saveChat?.();
 
                 generatedCount++;
                 const win = document.getElementById('cig_window');
@@ -2536,22 +2729,24 @@ async function processMessageMarkers(messageIndex, opts = {}) {
                     unseenCount++;
                 }
             } catch (stepErr) {
-                const errHtml = buildInlineErrorCardHtml(stepErr?.message || stepErr);
-                const phIdx = message.mes.indexOf(placeholderHtml);
-                if (phIdx !== -1) {
-                    message.mes = replaceMarkerRange(message.mes, phIdx, phIdx + placeholderHtml.length, errHtml);
-                    saveMessageSlotMeta(message, {
+                const errMsg = stepErr?.message || String(stepErr);
+                const errHtml = buildInlineErrorCardHtml(errMsg);
+                commitInlineCardUpdate(messageIndex, message, {
+                    placeholderHtml,
+                    slotId: placeholderId,
+                    cardHtml: errHtml,
+                    fallbackToEnd: false,
+                    errMsg,
+                    slotMeta: {
                         url: '',
                         finalPrompt,
                         sceneText,
                         markerNote: target.note || '',
                         width: sz.width,
                         height: sz.height,
-                    });
-                    syncMessageSwipe(message);
-                    ctx.updateMessageBlock?.(messageIndex, message, { rerenderMessage: true });
-                    await ctx.saveChat?.();
-                }
+                    },
+                });
+                await ctx?.saveChat?.();
                 throw stepErr;
             }
         }

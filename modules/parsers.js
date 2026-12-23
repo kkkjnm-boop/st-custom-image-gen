@@ -897,7 +897,7 @@ export function resolveAutoInsertOffset(rawText, paragraphs, { paragraphIndex = 
 export function findInlineCardRanges(text) {
     const src = String(text || '');
     const results = [];
-    const openRe = /<div\b[^>]*class="[^"]*\bcig-inline-card\b[^"]*"[^>]*>/gi;
+    const openRe = /<div\b[^>]*class=["'][^"']*\bcig-inline-card\b[^"']*["'][^>]*>/gi;
     const divRe = /<(\/)?div\b[^>]*>/gi;
     let m;
     while ((m = openRe.exec(src)) !== null) {
